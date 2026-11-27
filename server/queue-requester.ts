@@ -30,7 +30,19 @@ export function requesterInputOf(raw: unknown): UiTaskRequesterInput | undefined
 	}
 	if (
 		o.kind !== "role" ||
-		!keys(o, ["kind", "role", "id", "message", "forOwner", "ownerIds", "tags", "person"]) ||
+		!keys(o, [
+			"kind",
+			"role",
+			"id",
+			"message",
+			"forOwner",
+			"ownerIds",
+			"tags",
+			"person",
+			"via",
+			"opKey",
+			"payloadSha256",
+		]) ||
 		!exact(/^[a-z0-9][a-z0-9-]{0,39}$/u, o.role) ||
 		!exact(/^rm-[a-f0-9-]{8,64}$/u, o.id) ||
 		(o.message !== "question" && o.message !== "request" && o.message !== "reply") ||
@@ -45,6 +57,13 @@ export function requesterInputOf(raw: unknown): UiTaskRequesterInput | undefined
 			o.ownerIds.some((id) => !inputId(id) || !id.startsWith("rs-")))
 	)
 		return;
+	// Cross-repo contract: frozen inbox-requester vectors enforce pi-queue parity.
+	const helper = ["via", "opKey", "payloadSha256"].some((key) => Object.hasOwn(o, key));
+	if (
+		helper &&
+		(o.via !== "inbox-helper" || !exact(/^[a-f0-9]{64}$/u, o.opKey) || !exact(/^[a-f0-9]{64}$/u, o.payloadSha256))
+	)
+		return;
 	const checkedTags = checkTags(o.tags);
 	if (!checkedTags.ok) return;
 	return {
@@ -56,6 +75,9 @@ export function requesterInputOf(raw: unknown): UiTaskRequesterInput | undefined
 		...(Array.isArray(o.ownerIds) ? { ownerIds: [...o.ownerIds] as string[] } : {}),
 		...(checkedTags.value?.length ? { tags: canonicalizeTagList(checkedTags.value) } : {}),
 		...personField(o.person),
+		...(helper
+			? { via: "inbox-helper" as const, opKey: o.opKey as string, payloadSha256: o.payloadSha256 as string }
+			: {}),
 	};
 }
 

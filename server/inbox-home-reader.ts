@@ -104,14 +104,20 @@ export function homeView(
 			life.lease = null;
 		}
 		if (l.op === "effect_intent")
-			life.effect = { opKey: l.opKey, kind: l.effect, status: "intent", resultRef: null, queuedTask: null };
+			life.effect = {
+				opKey: l.opKey,
+				kind: l.effect,
+				status: "intent",
+				resultRef: null,
+				queuedTask: life.effect?.queuedTask ?? null,
+			};
 		if (l.op === "effect_done")
 			life.effect = {
 				opKey: l.opKey,
 				kind: l.effect,
 				status: "accepted",
 				resultRef: l.effect === "reply" ? l.resultRef : null,
-				queuedTask: l.effect === "task" ? l.resultRef : null,
+				queuedTask: l.effect === "task" ? l.resultRef : (life.effect?.queuedTask ?? null),
 			};
 	}
 	const reply = records.find(
@@ -129,6 +135,7 @@ export function homeView(
 		life.effect = null;
 	}
 	const needsHome = own.some((line) => line.op === "release" && line.reason === "needs_home");
+	const taskAccepted = own.some((line) => line.op === "effect_done" && line.effect === "task");
 	const aged =
 		cls.basePriority === "P2" && ["open", "claimed"].includes(life.state) && ports.now() - r.at >= 45 * 60_000;
 	return {
@@ -139,7 +146,7 @@ export function homeView(
 		role: r.to.role,
 		source: { kind: "role-message", ref: r.id },
 		...cls,
-		route: needsHome ? "home_only" : cls.route,
+		route: needsHome || taskAccepted ? "home_only" : cls.route,
 		effectivePriority: aged || (needsHome && cls.basePriority > "P1") ? "P1" : cls.basePriority,
 		promotedAt: aged ? r.at + 45 * 60_000 : null,
 		person: null,

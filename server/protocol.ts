@@ -386,6 +386,9 @@ export type UiTaskRequesterInput =
 			ownerIds?: string[];
 			tags?: string[];
 			person?: string; // which owner the sender's turn or task is for; absent = the default owner (Shine)
+			via?: "inbox-helper";
+			opKey?: string;
+			payloadSha256?: string;
 	  }
 	| { kind: "unknown" };
 export interface UiTaskRequester {

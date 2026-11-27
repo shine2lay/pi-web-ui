@@ -1,7 +1,9 @@
-/** Canonical HOME coordinator. Helper entry points remain unavailable until their later integration. */
+/** Canonical inbox coordinator; helper callers require the separately installed trusted host. */
 import type { InboxCoordination } from "./inbox-coordination.js";
 import { prepareNativeDispatch, receiptNativeDispatch, type NativeDispatch } from "./inbox-native-dispatch.js";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
+import { claimInboxHelper, inboxEffectKey, taskInboxHelper } from "./inbox-helper-coordinator.js";
+import { reconcileInboxTask } from "./inbox-task-recovery.js";
 import { InboxLedger, inboxCoordinator, inboxPendingIntents, type InboxIntent } from "./inbox-ledger.js";
 import { homeView, inboxDigest, readHomeMessages } from "./inbox-home-reader.js";
 import { inboxClaimable } from "./shared/inbox-wire.js";
@@ -63,10 +65,6 @@ export interface InboxAlarmProjection {
 export type InboxRead = { status: "ok"; items: InboxView[] } | { status: "unknown"; source: string; reason: string };
 export type InboxClaim = { key: string; session: string } & InboxFence;
 export type InboxClaimResult = InboxClaim | { code: string } | { skipped: true };
-
-const unbuilt = (): never => {
-	throw new Error("E_RPI_UNBUILT: Task 1 inert seam; runtime implementation is not installed");
-};
 
 /** Constructor captures ports only. Helpers and native task effects are not activated here. */
 export class InboxRuntime {
@@ -151,15 +149,26 @@ export class InboxRuntime {
 		dispatch?: NativeDispatch,
 	): Promise<InboxClaimResult> {
 		if (this.locks.has(key)) return { skipped: true };
+		if (holder.kind === "helper") return claimInboxHelper(this, key, { ...holder, kind: "helper" });
 		return this.run(key, async () => {
 			try {
 				const item = this.item(key);
 				if (!item) return { code: "E_RPI_UNKNOWN" };
 				if (holder.role !== item.role) return { code: "E_RPI_ROLE" };
-				if (holder.kind === "helper") {
-					this.append(item, { op: "refusal", code: "E_RPI_HOME_ONLY" });
-					return { code: "E_RPI_HOME_ONLY" };
-				}
+				const lastClaim = this.ledger
+					.read()
+					.filter((line) => line.key === key && line.op === "claim")
+					.at(-1);
+				const taskContinuation = item.lifecycle.effect?.kind === "task" && item.lifecycle.effect.status === "accepted";
+				const takeover =
+					lastClaim?.op === "claim" &&
+					lastClaim.holder.kind === "helper" &&
+					item.lifecycle.state !== "replied" &&
+					(!item.lifecycle.effect || taskContinuation);
+				const claimable =
+					inboxClaimable(item) ||
+					takeover ||
+					(taskContinuation && item.lifecycle.state === "open" && !item.lifecycle.lease);
 				const epochs = this.ledger
 					.read()
 					.filter((l) => l.key === key && l.op === "claim")
@@ -173,7 +182,7 @@ export class InboxRuntime {
 						this.ledger.read().filter((l) => l.key === key),
 						fence,
 						this.failedAttempts(key),
-						inboxClaimable(item),
+						claimable,
 					);
 					if (!prepared) return { code: "E_RPI_PROVENANCE" };
 					fence = { leaseId: prepared.fence.leaseId, epoch: prepared.fence.epoch };
@@ -184,8 +193,16 @@ export class InboxRuntime {
 							: { skipped: true };
 					}
 				}
-				if (!inboxClaimable(item))
-					return { code: item.lifecycle.state === "replied" ? "E_RPI_ALREADY_REPLIED" : "E_RPI_BUSY" };
+				if (!claimable) return { code: item.lifecycle.state === "replied" ? "E_RPI_ALREADY_REPLIED" : "E_RPI_BUSY" };
+				if (takeover && item.lifecycle.lease && lastClaim?.op === "claim") {
+					this.append(item, {
+						op: "attempt",
+						leaseId: lastClaim.leaseId,
+						epoch: lastClaim.epoch,
+						n: item.lifecycle.attempts + 1,
+						outcome: "fenced",
+					});
+				}
 				this.append(item, { op: "claim", holder, ...fence });
 				if (dispatch) receiptNativeDispatch(dispatch, key, holder.session, fence);
 				return { key, session: holder.session, ...fence };
@@ -262,9 +279,20 @@ export class InboxRuntime {
 				this.append(item, { op: "alarm", attempts: this.failedAttempts(item.key), cause: "unanswered" });
 		});
 	}
-	private async reconcile(intent: InboxIntent): Promise<"done" | "open" | "pending" | "unknown"> {
+	private async reconcile(intent: InboxIntent, orphaned = false): Promise<"done" | "open" | "pending" | "unknown"> {
 		const item = this.item(intent.key);
 		if (!item) throw new Error("E_RPI_UNKNOWN");
+		if (intent.effect === "task")
+			return reconcileInboxTask(
+				intent,
+				this.ports.queue,
+				{
+					item: () => this.item(intent.key),
+					lines: () => this.ledger.read().filter((line) => line.key === intent.key),
+					append: (fields) => this.append(item, fields),
+				},
+				orphaned,
+			);
 		const receipt = item.lifecycle.receipt.semantic;
 		if (receipt) {
 			this.append(item, {
@@ -311,14 +339,20 @@ export class InboxRuntime {
 	async recover(orphaned = true): Promise<void> {
 		for (const intent of inboxPendingIntents(this.ledger.read())) {
 			if (this.locks.has(intent.key)) continue;
-			await this.run(intent.key, () => this.reconcile(intent));
+			await this.run(intent.key, () => this.reconcile(intent, orphaned));
 		}
 		if (!orphaned) return;
 		const records = readHomeMessages(this.ports.roleMessagesFile);
 		for (const r of records) {
 			if (this.locks.has(`rm:${r.id}`)) continue;
 			const item = this.item(`rm:${r.id}`);
-			if (!item || item.lifecycle.state !== "claimed" || item.lifecycle.effect) continue;
+			if (
+				!item ||
+				item.lifecycle.state !== "claimed" ||
+				(item.lifecycle.effect &&
+					!(item.lifecycle.effect.kind === "task" && item.lifecycle.effect.status === "accepted"))
+			)
+				continue;
 			const line = this.ledger
 				.read()
 				.filter((l) => l.key === item.key && l.op === "claim")
@@ -351,9 +385,13 @@ export class InboxRuntime {
 					return { code: "E_RPI_TARGET" };
 				if (item.lifecycle.receipt.semantic)
 					return { code: "E_RPI_ALREADY_REPLIED", resultRef: item.lifecycle.receipt.semantic };
-				if (item.lifecycle.effect) return { code: "E_RPI_EFFECT_PENDING" };
+				if (
+					item.lifecycle.effect &&
+					!(item.lifecycle.effect.kind === "task" && item.lifecycle.effect.status === "accepted")
+				)
+					return { code: "E_RPI_EFFECT_PENDING" };
 				if (!this.ports.messages.prepare(sender, input).ok) return { code: "E_RPI_TARGET" };
-				const opKey = createHash("sha256").update(`${claim.key}:reply`).digest("hex");
+				const opKey = inboxEffectKey(claim.key, "reply");
 				const payloadSha256 = inboxDigest({ kind: input.kind, to: input.to, replyTo: input.replyTo, text: input.text });
 				if (
 					this.ledger
@@ -391,8 +429,8 @@ export class InboxRuntime {
 			}
 		});
 	}
-	task(_claim: InboxClaim, _params: Record<string, unknown>, _opRef: string): Promise<InboxTaskResult> {
-		return unbuilt();
+	task(claim: InboxClaim, params: Record<string, unknown>, opRef: string): Promise<InboxTaskResult> {
+		return taskInboxHelper(this, claim, params, opRef);
 	}
 	alarm(role: string, requestingRole: string): InboxAlarmProjection {
 		if (role !== requestingRole && requestingRole !== "owners") throw new Error("E_RPI_ROLE");

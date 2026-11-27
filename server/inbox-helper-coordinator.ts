@@ -92,6 +92,8 @@ export function taskInboxHelper(
 			}
 			return accepted(card.queuedTask);
 		}
+		if (context.lines().some((line) => line.op === "effect_done" && line.effect === "task" && line.opKey === opKey))
+			return refused("E_RPI_UNKNOWN"); // A recorded acceptance plus missing journal receipt is not fresh absence.
 		if (item.lifecycle.effect && item.lifecycle.effect.kind !== "task") return refused("E_RPI_EFFECT_PENDING");
 		if (!previous)
 			context.append({

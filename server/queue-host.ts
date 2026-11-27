@@ -62,6 +62,8 @@ import type {
 import type { QuestionCardResult } from "./queue-question-card.js";
 import type { OwnerRelayCapability, OwnerRelayRequest, OwnerRelayResult } from "./queue-owner-relay.js";
 
+import { inboxHelperQueueFacade, type InboxHelperQueueMethods } from "./inbox-helper-queue-facade.js";
+
 export const QUEUE_HOST_KEY = Symbol.for("pi-web-ui.queue-host");
 
 /** What startChat gets, checked. */
@@ -98,7 +100,7 @@ export interface ChatState {
 	subagents?: number;
 }
 
-export interface QueueHostImpl {
+export interface QueueHostImpl extends Partial<InboxHelperQueueMethods> {
 	/** Trusted live SDK invocation only; absent snapshots fail closed for specialist tools. */
 	validateRawToolInvocation?(
 		sessionId: string,
@@ -490,6 +492,7 @@ export function installQueueHost(impl: QueueHostImpl): () => void {
 		v: 1 as const,
 		profiles: 1 as const,
 		consumeOwnerSetting,
+		...inboxHelperQueueFacade(impl),
 		...(impl.commitQuestion && impl.consumeQuestionCommit
 			? {
 					commitQuestion: impl.commitQuestion,

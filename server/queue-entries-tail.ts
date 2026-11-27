@@ -26,7 +26,7 @@
  */
 
 import { createHash } from "node:crypto";
-import { type FileHandle, open } from "node:fs/promises";
+import { type FileHandle, open, stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import { TASK_QUEUE_ENTRY_TYPE, type TaskQueueEntryLike } from "./task-queue.js";
 
@@ -144,14 +144,49 @@ function headerLine(line: string): Header {
 }
 
 /** The queue entry a line holds, if any. */
-function entryOf(line: string): TaskQueueEntryLike | undefined {
+function entryOf(line: string, strict = false): TaskQueueEntryLike | undefined {
 	try {
 		const e = JSON.parse(line) as TaskQueueEntryLike;
 		if (e?.type === "custom" && e.customType === TASK_QUEUE_ENTRY_TYPE) return e;
 	} catch {
-		// a half-written last line: skip it
+		if (strict) throw new Error("E_RPI_UNKNOWN: malformed queue journal");
+		// a half-written last line: skip it for display-only readers
 	}
 	return undefined;
+}
+
+/** Authority reads must never turn a partial/unreadable transcript into qualified absence.
+ * Reuses the existing entry/header interpretation, but not the tolerant display cache.
+ */
+export async function readQueueEntriesQualified(file: string): Promise<TaskQueueEntryLike[]> {
+	const handle = await open(file, "r");
+	try {
+		const before = await handle.stat();
+		if (!before.isFile()) throw new Error("E_RPI_UNKNOWN: queue journal is not a file");
+		const text = await handle.readFile("utf8");
+		const after = await handle.stat();
+		const named = await stat(file);
+		if (
+			named.ino !== after.ino ||
+			named.dev !== after.dev ||
+			named.size !== after.size ||
+			before.size !== after.size ||
+			before.mtimeMs !== after.mtimeMs ||
+			!text.endsWith("\n")
+		)
+			throw new Error("E_RPI_UNKNOWN: changing or partial queue journal");
+		const lines = text.split("\n").filter((line) => line.trim());
+		const header = lines.length ? headerLine(lines[0]) : undefined;
+		if (!header?.id) throw new Error("E_RPI_UNKNOWN: missing queue session header");
+		const entries: TaskQueueEntryLike[] = [{ type: "session", id: header.id }];
+		for (const line of lines) {
+			const entry = entryOf(line, true);
+			if (entry) entries.push(entry);
+		}
+		return entries;
+	} finally {
+		await handle.close();
+	}
 }
 
 /**
