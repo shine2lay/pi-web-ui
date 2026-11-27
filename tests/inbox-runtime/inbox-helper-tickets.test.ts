@@ -35,7 +35,7 @@ async function fixture() {
 it("192-bit transient ticket binds target, consumes once and settles once", async () => {
 	const { broker, claim, intent } = await fixture();
 	const finish = vi.fn();
-	const token = broker.mint(claim, intent, finish);
+	const token = broker.mint(claim, intent, finish, "operation-one");
 	expect(token).toMatch(/^[0-9a-f]{48}$/);
 	expect(broker.consumeHelperAdd("other-home", token)).toBeUndefined();
 	const consumed = broker.consumeHelperAdd(intent.homeSession, token)!;
@@ -49,20 +49,20 @@ it("192-bit transient ticket binds target, consumes once and settles once", asyn
 it("ended lease cannot consume a ticket; no HOME effect callback runs", async () => {
 	const { h, broker, claim, intent } = await fixture();
 	const finish = vi.fn();
-	const token = broker.mint(claim, intent, finish);
+	const token = broker.mint(claim, intent, finish, "operation-one");
 	await h.runtime.end(claim, "turn_ended_unanswered");
 	expect(broker.consumeHelperAdd(intent.homeSession, token)).toBeUndefined();
 	expect(finish).not.toHaveBeenCalled();
 });
 it("revoked capability refuses while its original lease still exists", async () => {
 	const { broker, claim, intent } = await fixture();
-	const token = broker.mint(claim, intent, vi.fn());
+	const token = broker.mint(claim, intent, vi.fn(), "operation-one");
 	broker.revoke(claim);
 	expect(broker.consumeHelperAdd(intent.homeSession, token)).toBeUndefined();
 });
 it("mint snapshots body; caller mutation cannot change HOME request", async () => {
 	const { broker, claim, intent } = await fixture();
-	const token = broker.mint(claim, intent, vi.fn());
+	const token = broker.mint(claim, intent, vi.fn(), "operation-one");
 	intent.params.title = "changed";
 	expect(broker.consumeHelperAdd("home-session", token)?.request.params.title).toBe("test");
 });

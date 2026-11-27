@@ -7,6 +7,9 @@ import { inboxClaimable } from "./shared/inbox-wire.js";
 export function inboxEffectKey(key: string, effect: "reply" | "task"): string {
 	return createHash("sha256").update(`${key}:${effect}`).digest("hex");
 }
+export function inboxEffectId(opKey: string, claim: Pick<InboxClaim, "leaseId" | "epoch">): string {
+	return createHash("sha256").update(`${opKey}:${claim.leaseId}:${claim.epoch}`).digest("hex");
+}
 const refused = (code: string, queuedTask?: number): InboxTaskResult => ({
 	status: "refused",
 	code,
@@ -99,7 +102,7 @@ export function taskInboxHelper(
 				payloadSha256,
 				opRef,
 			});
-		const effectId = createHash("sha256").update(`${opKey}:${claim.leaseId}:${claim.epoch}`).digest("hex");
+		const effectId = inboxEffectId(opKey, claim);
 		const result = await queue.accept(
 			{
 				homeSession: queue.homeSession,

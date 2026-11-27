@@ -6817,6 +6817,7 @@ export class ClientSession {
 	 */
 	async openTaskChat(
 		o: QueueChatStart,
+		prepared?: { sessionManager: SessionManager; tools: readonly string[] },
 	): Promise<{ sessionFile: string; conversationId: string; started: Promise<void> }> {
 		if (this.quiesceBlocked()) throw new Error("the server is shutting down");
 		const conversationId = this.nextConversationId();
@@ -6826,7 +6827,7 @@ export class ClientSession {
 			runtime = await createAgentSessionRuntime(this.makeRuntimeFactory(terminals, undefined, conversationId), {
 				cwd: o.cwd,
 				agentDir: this.agentDir,
-				sessionManager: SessionManager.create(o.cwd),
+				sessionManager: prepared?.sessionManager ?? SessionManager.create(o.cwd),
 			});
 		} catch (err) {
 			terminals.killAll();
@@ -6842,6 +6843,8 @@ export class ClientSession {
 		await this.bindSession();
 		this.invalidateSessionInfos();
 		const session = conv.session;
+		// Internal helper starts reuse their already-claimed manager and sealed tool set.
+		if (prepared) session.setActiveToolsByName([...prepared.tools]);
 		// Named before its first message, so it shows up as "Queue #n: ..." right away.
 		session.setSessionName(o.name);
 		conv.title = o.name;

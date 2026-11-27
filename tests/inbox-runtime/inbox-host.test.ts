@@ -22,10 +22,11 @@ import { runQueueCloseChat, type QueueCloseHostContext } from "../../server/queu
 import { A, B, chat, send, useGuardWorld } from "../../tests/unit/role-message-guard-host-harness.js";
 import { setup } from "./inbox-world.js";
 import { caseOf } from "./inbox-corpora.js";
+import { fixture as queueFixture, plan } from "./inbox-queue-fixture.js";
 
 useGuardWorld();
-async function hostFixture() {
-	const h = await setup();
+async function hostFixture(queue?: import("../../server/inbox-runtime.js").InboxQueuePort) {
+	const h = await setup(queue);
 	const sessions = new Map<string, string>();
 	const launched: string[] = [];
 	const closed: string[] = [];
@@ -307,4 +308,48 @@ it("current branch is reread and a later identity cannot downgrade the helper", 
 	const dispatch = vi.fn(async () => undefined);
 	expect((await f.host.call(helper.sessionId, "read", { path: "file" }, dispatch)).allowed).toBe(false);
 	expect(dispatch).not.toHaveBeenCalled();
+});
+it("actual helper host routes task acceptance through secret capability to native HOME once", async () => {
+	const q = queueFixture();
+	let host: InboxHelperHost;
+	const queue: import("../../server/inbox-runtime.js").InboxQueuePort = {
+		homeSession: q.home.file,
+		accept: (intent, opRef) => host.acceptTask(intent, opRef),
+		find: async (opKey) => {
+			for (const task of q.home.state().tasks) {
+				const inputs = task.origin?.inputs as Array<{ opKey?: string; payloadSha256?: string }> | undefined;
+				const origin = inputs?.find((input) => input.opKey === opKey);
+				if (origin?.payloadSha256) return { queuedTask: task.id, payloadSha256: origin.payloadSha256 };
+			}
+			return undefined;
+		},
+	};
+	const f = await hostFixture(queue);
+	host = f.host;
+	const bearers: string[] = [];
+	f.ports.taskTransport = {
+		find: queue.find,
+		requireHomeReady: async (_claim, intent) => {
+			if (intent.homeSession !== q.home.file || !q.home.state().autoApprove) throw new Error("HOME not ready");
+		},
+		dispatch: async (home, bearer) => {
+			expect(home).toBe(q.home.file);
+			bearers.push(bearer);
+			await q.home.command(bearer);
+			return true;
+		},
+	};
+	q.host.consumeHelperAdd = (home, bearer) => host.consumeHelperAdd(home, bearer);
+	const [helper] = await host.admit({ role: "beta", homeChat: q.home.file, homeWorking: true, k: 3 });
+	const result = await host.inboxQueueAdd(helper.sessionId, plan);
+	expect(result).toMatchObject({ status: "accepted", replyOwed: true, semanticReceipt: null });
+	expect(await host.inboxQueueAdd(helper.sessionId, plan)).toEqual(result);
+	expect(q.home.state().tasks).toHaveLength(1);
+	expect(q.helper.state().tasks).toHaveLength(0);
+	expect(bearers).toHaveLength(1);
+	const ledger = JSON.stringify(f.h.runtime.audit("beta", "beta"));
+	const transcript = readFileSync(helper.sessionFile, "utf8");
+	expect(ledger.includes(bearers[0])).toBe(false);
+	expect(transcript.includes(bearers[0])).toBe(false);
+	expect(f.h.w.rm.byId(f.h.id)?.replyId).toBeUndefined();
 });

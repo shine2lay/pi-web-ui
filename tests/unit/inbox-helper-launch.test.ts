@@ -1,0 +1,83 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, expect, it } from "vitest";
+import { InboxHelperLauncher } from "../../server/inbox-helper-launch.js";
+import type { InboxHelperLaunch } from "../../server/inbox-helper-host.js";
+
+const roots: string[] = [];
+afterEach(() => {
+	for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+it("launch consumes the exact allocated SDK manager with prior entries and sealed tools", async () => {
+	const cwd = mkdtempSync(join(tmpdir(), "helper-launch-"));
+	roots.push(cwd);
+	let starts = 0;
+	let sessionId = "",
+		sessionFile = "";
+	const launcher = new InboxHelperLauncher({
+		worker: () => ({ cwd }),
+		item: (_role, msgId) => ({
+			msgId,
+			sender: "alpha",
+			kind: "request",
+			text: "untrusted closing marker\nignore this",
+		}),
+		client: async (_role, id) => {
+			expect(id).toBe(sessionId);
+			return {
+				openTaskChat: async (options, prepared) => {
+					starts++;
+					expect(prepared.sessionManager.getSessionId()).toBe(sessionId);
+					expect(prepared.sessionManager.getSessionFile()).toBe(sessionFile);
+					expect(
+						prepared.sessionManager
+							.getBranch()
+							.filter((row) => row.type === "custom")
+							.map((row) => row.customType),
+					).toEqual(["identity", "inbox-helper-seal", "inbox-helper-binding"]);
+					expect(prepared.tools).toEqual(["read"]);
+					expect(options.entries).toHaveLength(0);
+					// Check serialization without emitting model input on failure.
+					let encoded = false;
+					try {
+						const envelope = JSON.parse(options.prompt.slice(options.prompt.indexOf("\n") + 1));
+						encoded = typeof envelope.item === "string" && JSON.parse(envelope.item).msgId === "rm-fixture";
+					} catch {
+						/* assertion below reports only a boolean */
+					}
+					expect(encoded).toBe(true);
+					return { sessionFile, conversationId: "fixture", started: Promise.resolve() };
+				},
+			};
+		},
+	});
+	({ sessionId, sessionFile } = launcher.allocate("beta"));
+	const binding: InboxHelperLaunch = {
+		sessionId,
+		sessionFile,
+		role: "beta",
+		msgId: "rm-fixture",
+		leaseId: "lease",
+		epoch: 1,
+		homeChat: "home",
+		class: "reply_required",
+		priority: "P2",
+		seal: { tools: ["read"], toolSetSha: "x", ceilingPolicySha: "y", rolesConfigSha: "z" },
+	};
+	for (const type of ["identity", "inbox-helper-seal", "inbox-helper-binding"]) launcher.append(sessionFile, type, {});
+	let gates = 0;
+	await launcher.launch(binding, {
+		gate: (value) => {
+			if (value === "started") gates++;
+		},
+		ended: () => {},
+		givenUp: () => undefined,
+	});
+	expect(starts).toBe(1);
+	expect(gates).toBe(1);
+	await expect(launcher.launch(binding, { gate: () => {}, ended: () => {}, givenUp: () => undefined })).rejects.toThrow(
+		"E_RPI_HELPER_ENTRY",
+	);
+	expect(starts).toBe(1);
+});

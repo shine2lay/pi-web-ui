@@ -2,8 +2,10 @@
  * Canonical runtime owns leases/effects; identity owns ceiling/schema decisions;
  * queue owns HOME acceptance. Bootstrap supplies actual dependency ports.
  */
-import type { InboxClaim, InboxRuntime } from "./inbox-runtime.js";
-import { claimInboxHelper } from "./inbox-helper-coordinator.js";
+import { randomUUID } from "node:crypto";
+import type { InboxClaim, InboxRuntime, InboxTaskIntent, InboxTaskResult } from "./inbox-runtime.js";
+import { claimInboxHelper, inboxEffectId, inboxEffectKey, taskInboxHelper } from "./inbox-helper-coordinator.js";
+import { InboxHelperTickets, type HelperTicketAcceptancePorts } from "./inbox-helper-tickets.js";
 import type { loadHelperAuthority } from "./inbox-helper-authority.js";
 import { startTaskChat } from "./task-chat-start.js";
 import type { InboxClass, InboxNeed, InboxOutcome, InboxPriority } from "./shared/inbox-wire.js";
@@ -41,6 +43,8 @@ export interface InboxHelperLaunch extends InboxHelperBinding {
 export type InboxToolDecision = { allowed: true } | { allowed: false; code: string };
 export interface InboxHelperHostPorts {
 	runtime: InboxRuntime;
+	/** Actual canonical HOME journal/admission and native command lane; missing refuses. */
+	taskTransport?: HelperTicketAcceptancePorts;
 	allocate(role: string): { sessionId: string; sessionFile: string };
 	/** Hashes/sealed names come from existing identity canonical primitives. */
 	seal(role: string): Promise<InboxHelperSeal>;
@@ -87,7 +91,40 @@ export function inboxHelperBinding(sessionId: string): InboxHelperBinding | unde
 export class InboxHelperHost {
 	private readonly sessions = new Map<string, HelperSession>();
 	private readonly admission = new Map<string, Promise<unknown>>();
-	constructor(readonly ports: InboxHelperHostPorts) {}
+	private readonly tickets: InboxHelperTickets;
+	constructor(readonly ports: InboxHelperHostPorts) {
+		this.tickets = new InboxHelperTickets((claim) => this.requireCurrent(claim));
+	}
+	/** Queue extension handoff; caller can neither supply the operation handle nor bearer. */
+	async inboxQueueAdd(sessionId: string, params: Record<string, unknown>): Promise<InboxTaskResult> {
+		this.inboxHelperBinding(sessionId);
+		const record = this.sessions.get(sessionId);
+		if (!record || !this.ports.taskTransport) return { status: "refused", code: "E_RPI_UNKNOWN" };
+		const result = await taskInboxHelper(this.ports.runtime, record.claim, params, `inbox-task-${randomUUID()}`);
+		if (result.status === "refused" && result.code === "E_RPI_NEEDS_HOME") {
+			record.ended = true;
+			this.tickets.revoke(record.claim);
+			await this.cleanup(record);
+		}
+		return result;
+	}
+	/** Trusted runtime.queue.accept target, invoked while the canonical key coordinator is held. */
+	acceptTask(intent: InboxTaskIntent, opRef?: string): Promise<InboxTaskResult> {
+		const transport = this.ports.taskTransport;
+		const record = [...this.sessions.values()].find(
+			(candidate) =>
+				!candidate.ended &&
+				candidate.launch.msgId === intent.requester.id &&
+				candidate.launch.homeChat === intent.homeSession &&
+				inboxEffectKey(candidate.claim.key, "task") === intent.opKey &&
+				inboxEffectId(intent.opKey, candidate.claim) === intent.effectId,
+		);
+		if (!record || !transport || !opRef) return Promise.resolve({ status: "refused", code: "E_RPI_STALE_LEASE" });
+		return this.tickets.accept(record.claim, intent, opRef, transport);
+	}
+	consumeHelperAdd(homeSession: string, bearer: string) {
+		return this.tickets.consumeHelperAdd(homeSession, bearer);
+	}
 	private requireCurrent(claim: InboxClaim): void {
 		this.ports.runtime.requireCurrent(claim);
 	}
@@ -289,6 +326,7 @@ export class InboxHelperHost {
 		if (!record.ended) {
 			await this.ports.runtime.end(record.claim, outcome);
 			record.ended = true;
+			this.tickets.revoke(record.claim);
 		}
 		await this.cleanup(record);
 	}
@@ -307,6 +345,7 @@ export class InboxHelperHost {
 			});
 		});
 		record.ended = true;
+		this.tickets.revoke(record.claim);
 		await this.cleanup(record);
 	}
 	private async cleanup(record: HelperSession): Promise<void> {
