@@ -60,11 +60,14 @@ import type {
 import { ownTaskOf } from "./own-task.js";
 import { ownerChannelOf, type OwnerChannel, type RoleOwnerAnswer, OWNER_IDS_MAX } from "./role-replies.js";
 import { CARRY_ON_PREFIX } from "./running-chats.js";
-import { guardPolicyIsValid, ROLE_MESSAGE_POLICY, roleMessagesHourlyExempt } from "./role-message-limits.js";
+import { guardPolicyIsValid, ROLE_MESSAGE_POLICY } from "./role-message-limits.js";
 import { roleMessagesHourlyRefusal } from "./role-message-hourly-limit.js";
 import type { GuardPolicy } from "./role-message-guard-contract-v2.js";
 import { readQueueEntries } from "./queue-entries-tail.js";
 import { statusHint } from "./turn-status.js";
+import { parseRoleMessagesSource, pruneRoleMessages, roleMessageDroppedFacts } from "./role-messages-source.js";
+import { ROLE_MESSAGES_KEEP, ROLE_REPORT_MAX_AGE_DAYS } from "./role-messages-source.js";
+export { readRoleMessagesSource, ROLE_MESSAGES_KEEP, ROLE_REPORT_MAX_AGE_DAYS } from "./role-messages-source.js";
 import { noRouteError, specialistRowOf, specialistStamp } from "./specialist-messages.js";
 import type { SpecialistFrom, SpecialistSender } from "./specialist-messages.js";
 import { checkCiAlert, ciAlertHint, ciAlertKey, ciAlertText, ciAlertTitle, type CiAlert } from "./ci-alert.js";
@@ -92,8 +95,6 @@ export { ROLE_MESSAGES_HOURLY_EXEMPT_ROLES, roleMessagesHourlyExempt } from "./r
 export const ROLE_MESSAGE_CHAIN_MAX = ROLE_MESSAGE_POLICY.depth.unapprovedThrough;
 /** The longest text a message may carry. */
 export const ROLE_MESSAGE_TEXT_MAX = 4000;
-/** Messages the store keeps (waiting ones are never dropped). */
-export const ROLE_MESSAGES_KEEP = 1000;
 /** Rows Settings → Identities shows. */
 export const ROLE_MESSAGES_LIST = 100;
 /** board (task #76): the same text to this many roles within SAME_TEXT_WINDOW_MS -> message_role's result
@@ -128,8 +129,6 @@ export const ROLE_REPORT_HEADINGS_BEFORE = [
 	"## Learned",
 	"## Next",
 ] as const;
-/** role-reports: how many days back a report may be asked for (the day must be over). */
-export const ROLE_REPORT_MAX_AGE_DAYS = 7;
 /** role-reports: who a report request is from (not a role: the app). */
 export const ROLE_REPORT_SENDER = { role: "app", title: "the app", chat: "6 am report job", file: "" } as const;
 /** stall-wake (Ops #284): who wakes a lead about stalled work (not a role: the app's work check). */
@@ -141,8 +140,6 @@ export const ROLE_CI_SENDER = { role: "app", title: "the CI watch", chat: "CI wa
 const REPORT_SETTLE_MS = 2 * 60_000;
 /** role-reports: no answer this long after delivery: recorded as none. */
 const REPORT_GIVE_UP_MS = 6 * HOUR_MS;
-/** role-reports: report records younger than this are never dropped (they are the once-per-day proof). */
-const REPORT_KEEP_MS = (ROLE_REPORT_MAX_AGE_DAYS + 2) * 24 * HOUR_MS;
 
 const HEADER_RE = /^\[Role message (rm-[0-9a-f]{8}) /;
 
@@ -351,6 +348,10 @@ const inSchedulingContext: RoleMessageSchedule = (schedule) => schedule();
 
 /** What the server does for the delivery (AgentService). */
 export interface RoleMessageHost extends tagRules.TagGovernanceHost {
+	/** Canonical inbox projection: open/claimed sources and pending effect original/reply IDs. */
+	retentionPins?(): ReadonlySet<string>;
+	/** Reorder existing waiting rows only; recipient/route policy belongs to the inbox service. */
+	orderWaiting?(records: readonly RoleMessageRecord[]): Promise<readonly RoleMessageRecord[]>;
 	/** The roles now (pi-identity's identity list). */
 	roles(): IdentityDef[];
 	/** Whether the chat with this transcript is working (a turn runs, a message is on its way). */
@@ -603,6 +604,11 @@ export function reportHeadings(text: string): { headings: boolean; missing: stri
 
 /** The role message id a user message's text starts with (any text: verify it with the store). */
 export function roleMessageIdOf(text: string): string | undefined {
+	const retry =
+		/^\[Unanswered from attempt [1-9][0-9]* — reply with message_role kind "reply", replyTo "(rm-[0-9a-f]{8})"\]\n/.exec(
+			text,
+		);
+	if (retry) return HEADER_RE.exec(text.slice(retry[0].length))?.[1] === retry[1] ? retry[1] : undefined;
 	return HEADER_RE.exec(text)?.[1];
 }
 
@@ -973,18 +979,7 @@ export class RoleMessages {
 	private rememberChains(dropped: RoleMessageRecord[]): void {
 		if (dropped.length === 0) return;
 		const at = this.now();
-		const facts = dropped.map((m) => ({
-			id: m.id,
-			chain: m.chain,
-			...(m.hash ? { hash: m.hash } : {}),
-			...(m.target ? { target: m.target } : {}),
-			...(m.root ? { root: m.root } : {}),
-			...(m.parent ? { parent: m.parent } : {}),
-			...(m.guard ? { guard: m.guard } : {}),
-			...(m.tags?.length ? { tags: [...m.tags] } : {}),
-			state: m.state, // #379: how it ended (the ladder settles a delivery it never saw confirmed from this)
-			at,
-		}));
+		const facts = roleMessageDroppedFacts(dropped, at);
 		for (const f of facts) this.chainMemory.set(f.id, f);
 		try {
 			this.persistence.appendChains(this.chainMemoryFile, facts);
@@ -1025,13 +1020,7 @@ export class RoleMessages {
 			return; // none yet
 		}
 		try {
-			const parsed = JSON.parse(raw) as Partial<StoreFile>;
-			this.data = {
-				v: FILE_VERSION,
-				paused: parsed.paused === true,
-				...(typeof parsed.resumedAt === "number" ? { resumedAt: parsed.resumedAt } : {}),
-				messages: Array.isArray(parsed.messages) ? parsed.messages.filter((m) => m && typeof m.id === "string") : [],
-			};
+			this.data = parseRoleMessagesSource(raw);
 		} catch (err) {
 			// Kept aside, not dropped: the owner can still read it.
 			const aside = `${this.file}.bad-${this.now()}`;
@@ -1047,25 +1036,16 @@ export class RoleMessages {
 	private save(schedule: RoleMessageSchedule = inSchedulingContext): void {
 		const keep = this.data.messages;
 		if (keep.length > ROLE_MESSAGES_KEEP) {
-			const extra = keep.length - ROLE_MESSAGES_KEEP;
-			let considered = 0;
-			const now = this.now();
-			const gone: RoleMessageRecord[] = [];
-			this.data.messages = keep.filter((m) => {
-				// role-reports: a recent report request stays: it is the proof that the day was asked for.
-				const proof = m.kind === "report" && now - m.at < REPORT_KEEP_MS;
-				if (considered < extra && m.state !== "waiting" && !proof) {
-					considered++;
-					// Ops #318: unlimited traffic must not evict capped roles' unexpired hourly proof.
-					// At most capped roles × active hourly cap extra rows; exempt history rotates as before.
-					if (m.kind !== "report" && !roleMessagesHourlyExempt(m.from.role) && now - m.at < HOUR_MS) return true;
-					gone.push(m);
-					return false;
-				}
-				return true;
-			});
+			const { retained, dropped } = pruneRoleMessages(
+				keep,
+				this.now(),
+				() => this.host.retentionPins?.(),
+				(message) => this.log(message),
+			);
+			this.data.messages = retained;
+			if (this.data.messages.length > ROLE_MESSAGES_KEEP) this.log(`retention_over_keep: ${this.data.messages.length}`);
 			// role-message-ladder (Ops rm-efd6df89): a chain's place never depends on this rotating copy.
-			this.rememberChains(gone);
+			this.rememberChains(dropped);
 		}
 		try {
 			this.persistence.saveStore(this.file, this.data);
@@ -1125,10 +1105,30 @@ export class RoleMessages {
 		if (!this.timer && !this.running) this.deferredUntilStart = true;
 	}
 
+	private async orderedWaiting(): Promise<readonly RoleMessageRecord[]> {
+		const fifo = this.data.messages.filter((m) => m.state === "waiting").sort((a, b) => a.at - b.at);
+		if (!this.host.orderWaiting) return fifo;
+		try {
+			const ordered = await this.host.orderWaiting(Object.freeze([...fifo]));
+			const identities = new Set(fifo);
+			if (
+				Array.isArray(ordered) &&
+				ordered.length === fifo.length &&
+				new Set(ordered).size === fifo.length &&
+				ordered.every((row) => identities.has(row))
+			)
+				return ordered;
+		} catch {
+			// Ordering is advisory; legacy delivery still works if the inbox reader is unavailable.
+		}
+		this.log("invalid inbox waiting order; using FIFO");
+		return fifo;
+	}
+
 	/** Hand only this reopened chat's waiting mail through the normal policy/proof/retry checks. */
 	async beforeResume(file: string, delivery: Pick<RoleMessageHost, "deliver" | "note">): Promise<void> {
 		if (!this.deferredUntilStart || this.data.paused || this.stopped) return;
-		for (const record of this.data.messages.filter((m) => m.state === "waiting").sort((a, b) => a.at - b.at)) {
+		for (const record of await this.orderedWaiting()) {
 			if (this.data.paused || this.stopped) break;
 			try {
 				const route = record.target && existsSync(record.target) ? { file: record.target } : await this.route(record);
@@ -1954,7 +1954,7 @@ export class RoleMessages {
 				do {
 					this.again = false;
 					if (this.data.paused || this.stopped) break;
-					for (const r of this.data.messages.filter((m) => m.state === "waiting").sort((a, b) => a.at - b.at)) {
+					for (const r of await this.orderedWaiting()) {
 						if (this.data.paused || this.stopped) break;
 						try {
 							await this.step(r);

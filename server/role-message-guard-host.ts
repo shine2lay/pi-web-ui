@@ -17,11 +17,10 @@
 // ---------------------------------------------------------------------------
 
 import { AsyncLocalStorage } from "node:async_hooks";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import {
 	appendFileSync,
 	closeSync,
-	constants,
 	existsSync,
 	fstatSync,
 	fsyncSync,
@@ -31,7 +30,6 @@ import {
 	openSync,
 	readdirSync,
 	readFileSync,
-	readSync,
 	renameSync,
 	rmSync,
 	statSync,
@@ -95,7 +93,22 @@ import {
 	type GuardMessageIntent,
 } from "./role-message-guard-core.js";
 import { GuardFileLock } from "./role-message-guard-lock.js";
+import {
+	fsyncDir,
+	parseFreshStartRequest,
+	readFreshStartFile,
+	sha256Of,
+	writeDurable,
+	writeDurableBytes,
+	type GuardFreshStartRequest,
+} from "./role-message-guard-host-files.js";
+export { GUARD_FRESH_START_MAX_BYTES } from "./role-message-guard-host-files.js";
 import { guardDigest, GuardFileStore, guardJournalRefusal } from "./role-message-guard-store.js";
+import {
+	guardInboxOperationReceipt,
+	guardSendOperationId,
+	type GuardInboxOperationReceipt,
+} from "./role-message-guard-inbox-receipt.js";
 import { roleMessagesHourlyRefusal } from "./role-message-hourly-limit.js";
 import {
 	ROLE_MESSAGE_GIVE_UP_MS,
@@ -179,8 +192,6 @@ export const GUARD_FRESH_START_FILE = "fresh-start.json";
 export const GUARD_FRESH_START_QUIET_MS = 2 * 60 * 60 * 1000;
 /** A request is good for at most this long after it was made. */
 export const GUARD_FRESH_START_LIFETIME_MS = 24 * 60 * 60 * 1000;
-/** Ops #248 (Security N1): a request is a few hundred bytes; a bigger file is refused unread. */
-export const GUARD_FRESH_START_MAX_BYTES = 4096;
 /** The off switch: this environment variable set to "off" keeps the ladder off (native 6-message rule). */
 export const GUARD_APPROVALS_SWITCH = "PI_WEB_UI_MESSAGE_APPROVALS";
 
@@ -283,108 +294,6 @@ function misfit(g: GuardGrantAny, actor: GuardActor, to: string): string | null 
 	if (!same(g.binding.scope.task, actor.task)) return "it was given for another task";
 	return null;
 }
-function writeDurable(path: string, text: string): void {
-	const tmp = `${path}.tmp-${process.pid}`;
-	writeFileSync(tmp, text);
-	const fd = openSync(tmp, "r");
-	try {
-		fsyncSync(fd);
-	} finally {
-		closeSync(fd);
-	}
-	renameSync(tmp, path);
-}
-/** Ops #241: the operator's request (scripts/role-guard-fresh-start.mjs writes it). */
-interface GuardFreshStartRequest {
-	v: 1;
-	gen: number;
-	journalSha256: string;
-	acceptedSha256: string;
-	at: number;
-	expiresAt: number;
-	reason: string;
-}
-function parseFreshStartRequest(text: string): GuardFreshStartRequest | null {
-	let value: unknown;
-	try {
-		value = JSON.parse(text);
-	} catch {
-		return null;
-	}
-	if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-	const r = value as Record<string, unknown>;
-	const hex = (x: unknown) => typeof x === "string" && /^[0-9a-f]{64}$/.test(x);
-	const whole = (x: unknown) => typeof x === "number" && Number.isSafeInteger(x) && x >= 1;
-	const ok =
-		r.v === 1 &&
-		whole(r.gen) &&
-		hex(r.journalSha256) &&
-		hex(r.acceptedSha256) &&
-		whole(r.at) &&
-		whole(r.expiresAt) &&
-		typeof r.reason === "string";
-	return ok ? (r as unknown as GuardFreshStartRequest) : null;
-}
-/** Ops #248 (Security N1): the request's text, from one open that doesn't follow a link or wait on a pipe, checked
- *  on that open file (a plain file of this user, mode 0600, at most 4 KiB) and read from it, capped. null when there
- *  is none; otherwise why it isn't read. */
-function readFreshStartFile(path: string): { text: string } | string | null {
-	let fd: number;
-	try {
-		fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-	} catch (err) {
-		const code = (err as NodeJS.ErrnoException).code;
-		if (code === "ENOENT") return null;
-		return code === "ELOOP" ? "the request is not a plain file" : "the request can't be read";
-	}
-	try {
-		const st = fstatSync(fd);
-		if (!st.isFile()) return "the request is not a plain file";
-		if (typeof process.getuid === "function" && st.uid !== process.getuid())
-			return "the request belongs to another user";
-		if (st.mode & 0o022) return "other users can write the request";
-		if ((st.mode & 0o777) !== 0o600) return `the request's mode is 0${(st.mode & 0o777).toString(8)}, not 0600`;
-		if (st.size > GUARD_FRESH_START_MAX_BYTES) return "the request is over 4 KiB";
-		const buf = Buffer.alloc(GUARD_FRESH_START_MAX_BYTES + 1);
-		let n = 0;
-		while (n < buf.length) {
-			const got = readSync(fd, buf, n, buf.length - n, null);
-			if (got === 0) break;
-			n += got;
-		}
-		if (n > GUARD_FRESH_START_MAX_BYTES) return "the request is over 4 KiB";
-		return { text: buf.subarray(0, n).toString("utf8") };
-	} catch {
-		return "the request can't be read";
-	} finally {
-		closeSync(fd);
-	}
-}
-function sha256Of(bytes: Buffer): string {
-	return createHash("sha256").update(bytes).digest("hex");
-}
-/** A byte-exact copy, flushed before it is renamed into place; 0600 like the store's own files. */
-function writeDurableBytes(path: string, bytes: Buffer): void {
-	const tmp = `${path}.tmp-${process.pid}`;
-	rmSync(tmp, { force: true });
-	writeFileSync(tmp, bytes, { mode: 0o600 });
-	const fd = openSync(tmp, "r");
-	try {
-		fsyncSync(fd);
-	} finally {
-		closeSync(fd);
-	}
-	renameSync(tmp, path);
-}
-function fsyncDir(path: string): void {
-	const fd = openSync(path, "r");
-	try {
-		fsyncSync(fd);
-	} finally {
-		closeSync(fd);
-	}
-}
-
 /** Re-entrant in-process lease: E's store, rotation, decision records and every admit run one at a time. */
 export class GuardLease {
 	private readonly held = new AsyncLocalStorage<true>();
@@ -527,6 +436,7 @@ export class RoleMessageGuardHost {
 	private lastObserved = 0;
 	private store: GuardFileStore | null = null;
 	private storeDir = "";
+	private inboxIntentHold: (() => boolean) | null = null;
 	private core: RoleMessageGuardCore | null = null;
 	private adapters: ReturnType<typeof createGuardApprovalAdapters> | null = null;
 	private status_: "starting" | "ready" | "degraded" = "starting";
@@ -565,6 +475,52 @@ export class RoleMessageGuardHost {
 		return { status: this.status_, reason: this.degradedReason };
 	}
 
+	/** Register the ledger's synchronous unresolved-intent reader before start/recovery. No runtime import. */
+	registerInboxIntentHold(hasUnresolvedIntents: () => boolean): void {
+		this.inboxIntentHold = hasUnresolvedIntents;
+	}
+
+	private inboxRotationHeld(): boolean {
+		try {
+			return this.inboxIntentHold?.() ?? false;
+		} catch {
+			return true; // An unreadable ledger is not evidence of quiescence.
+		}
+	}
+
+	/** Persist this qualified physical reference before send; null cannot prove non-acceptance. */
+	inboxOperationRef(file: string, toolCallId: string): string | null {
+		if (!file || !toolCallId || this.status_ !== "ready" || !this.store) return null;
+		try {
+			const generation = this.currentGeneration();
+			if (typeof generation !== "number" || join(this.o.dir, `gen-${generation}`) !== this.storeDir) return null;
+			return `guard:${generation}:${guardSendOperationId(file, toolCallId)}`;
+		} catch {
+			return null;
+		}
+	}
+
+	/** RoleMessages.replyId is checked by the caller first. This never resends or marks a reply done. */
+	async lookupInboxOperation(opRef: string): Promise<GuardInboxOperationReceipt> {
+		try {
+			const store = this.store;
+			const generation = this.currentGeneration();
+			if (
+				this.status_ !== "ready" ||
+				!store ||
+				typeof generation !== "number" ||
+				join(this.o.dir, `gen-${generation}`) !== this.storeDir
+			)
+				return { state: "unknown", reason: "current guard generation is unavailable" };
+			const read = await store.read();
+			if (store !== this.store || generation !== this.currentGeneration() || this.status_ !== "ready")
+				return { state: "unknown", reason: "guard generation changed during lookup" };
+			return guardInboxOperationReceipt(opRef, generation, read);
+		} catch (err) {
+			return { state: "unknown", reason: err instanceof Error ? err.message : String(err) };
+		}
+	}
+
 	// -------------------------------------------------------------------------
 	// Startup, rotation, rollback detection, stop
 	// -------------------------------------------------------------------------
@@ -592,8 +548,11 @@ export class RoleMessageGuardHost {
 			this.decisions = this.readJsonl<GuardDecisionEvent>(join(this.o.dir, "decisions.jsonl"));
 			this.questions = this.readJson<GuardQuestionRecord[]>(join(this.o.dir, "questions.json")) ?? [];
 			await this.exclusive(async () => {
-				this.cleanGenerations(gen);
 				let dir = join(this.o.dir, `gen-${gen}`);
+				if (this.inboxRotationHeld()) {
+					if (!this.hasGeneration() || !existsSync(join(dir, "journal.json")))
+						throw new Error("bootstrap: unresolved inbox intents require the existing guard history");
+				} else this.cleanGenerations(gen);
 				// Ops #253 (Architecture A1): a first start names its generation before it makes it. A crash before the store
 				// is ready then leaves current.json naming gen-<gen>, made or not, which the next start opens as usual; never
 				// a gen folder without current.json, which N3 turns off.
@@ -620,6 +579,8 @@ export class RoleMessageGuardHost {
 			});
 			const rolledBack = await this.previousReaderRan();
 			if (rolledBack) {
+				if (this.inboxRotationHeld())
+					throw new Error("previous reader ran: unresolved inbox intents prevent safe rotation");
 				this.o.log(`approval ladder: ${rolledBack}; open requests and grants revoked (fresh generation)`);
 				await this.rotate(true);
 			}
@@ -675,6 +636,7 @@ export class RoleMessageGuardHost {
 	 *  nothing is written. Runs under the lease. A crash before current.json switches leaves the request, and the next
 	 *  start does it again. */
 	private async freshStart(gen: number): Promise<{ store: GuardFileStore; dir: string } | null> {
+		if (this.inboxRotationHeld()) return null;
 		const request = this.freshStartRequest(gen);
 		if (request === null) return null;
 		if (typeof request === "string") {
@@ -947,6 +909,7 @@ export class RoleMessageGuardHost {
 	/** Nothing open: no unsettled transaction, no undelivered message, no open request or live grant. */
 	private quiescent(s: GuardStoreStateAny, now: number): boolean {
 		return (
+			!this.inboxRotationHeld() &&
 			s.transactions.every((t) => t.state === "committed") &&
 			s.outbox.every(
 				(o) => o.state === "handled" || o.state === "failed" || (o.state === "dispatched" && o.message.kind === "fyi"),
@@ -1010,7 +973,7 @@ export class RoleMessageGuardHost {
 		await this.exclusive(async () => {
 			const read = await this.store?.read();
 			if (!read || read.state !== "ready") throw new Error("rotation: store not ready");
-			if (!force && !this.quiescent(read.value, this.now())) return;
+			if (this.inboxRotationHeld() || (!force && !this.quiescent(read.value, this.now()))) return;
 			const at = this.currentGeneration();
 			if (typeof at === "string") throw new Error(`rotation: current.json ${at}`); // Ops #248 (N3): never guess
 			const gen = at + 1;
@@ -1032,6 +995,7 @@ export class RoleMessageGuardHost {
 		what: string,
 		adopt?: (store: GuardFileStore, dir: string) => void,
 	): Promise<{ store: GuardFileStore; dir: string }> {
+		if (this.inboxRotationHeld()) throw new Error(`${what}: unresolved inbox intents hold the guard generation`);
 		const dir = join(this.o.dir, `gen-${gen}`);
 		rmSync(dir, { recursive: true, force: true });
 		let store: GuardFileStore;
@@ -1050,6 +1014,7 @@ export class RoleMessageGuardHost {
 			}
 			throw err;
 		}
+		if (this.inboxRotationHeld()) throw new Error(`${what}: inbox intent appeared while preparing the generation`);
 		this.writeCurrent(gen);
 		adopt?.(store, dir);
 		// Ops #257 (Architecture B5): the switch is done, so the generation counts as begun; a clean-up that fails now
@@ -2118,9 +2083,15 @@ export class RoleMessageGuardHost {
 		sender: RoleMessageSender,
 		input: RoleMessageSendInput & { grant?: unknown },
 		toolCallId: string,
+		expectedInboxOperationRef?: string,
 	): Promise<RoleMessageGuardSendResult> {
+		if (
+			expectedInboxOperationRef !== undefined &&
+			expectedInboxOperationRef !== this.inboxOperationRef(sender.file, toolCallId)
+		)
+			return { ok: false, error: "Not sent: inbox guard operation generation is unavailable or changed." };
 		try {
-			return await this.sendNow(sender, input, toolCallId);
+			return await this.sendNow(sender, input, toolCallId, expectedInboxOperationRef);
 		} finally {
 			if (this.status_ === "ready") await this.afterChange();
 		}
@@ -2130,17 +2101,27 @@ export class RoleMessageGuardHost {
 		sender: RoleMessageSender,
 		input: RoleMessageSendInput & { grant?: unknown },
 		toolCallId: string,
+		expectedInboxOperationRef?: string,
 	): Promise<RoleMessageGuardSendResult> {
 		const rm = this.o.roleMessages();
 		if (!rm) return { ok: false, error: "Role messages aren't available in this app." };
-		if (this.status_ !== "ready" || !this.core) return rm.send(sender, input);
+		const inboxQualified = expectedInboxOperationRef !== undefined;
+		if (this.status_ !== "ready" || !this.core)
+			return inboxQualified ? { ok: false, error: "Not sent: inbox guard is unavailable." } : rm.send(sender, input);
 		const prepared = rm.prepare(sender, input);
 		if (!prepared.ok) return { ...prepared, reason: "invalid_input" };
 		const actor = this.senderActor(sender);
-		if (!actor) return rm.send(sender, input);
+		if (!actor)
+			return inboxQualified
+				? { ok: false, error: "Not sent: inbox send requires a verified guard actor." }
+				: rm.send(sender, input);
+		if (inboxQualified && (!actor.currentHome || !this.actorCurrent(actor)))
+			return { ok: false, error: "Not sent: inbox send requires the current HOME actor." };
 		const refused = roleMessagesHourlyRefusal(actor.role, rm.hourlyCount(sender.role), this.policy, this.now());
 		if (refused) return { ok: false, error: refused, reason: "ordinary_hourly" };
 		const state = await this.state_();
+		if (inboxQualified && expectedInboxOperationRef !== this.inboxOperationRef(sender.file, toolCallId))
+			return { ok: false, error: "Not sent: inbox guard generation changed during preparation." };
 		// Ops #257 (B1, N2): approvals turned off during the read (another server took the lock, another call failed).
 		if (this.offNow())
 			return {
@@ -2197,9 +2178,12 @@ export class RoleMessageGuardHost {
 			replyTo: prepared.draft.replyTo,
 			grantId: grant?.id ?? null,
 		};
-		if (!["question", "request", "fyi", "reply"].includes(body.businessKind)) return rm.send(sender, input);
+		if (!["question", "request", "fyi", "reply"].includes(body.businessKind))
+			return inboxQualified
+				? { ok: false, error: "Not sent: inbox send requires a guarded business kind." }
+				: rm.send(sender, input);
 		const identity0 = {
-			operationId: `send-${short({ file: sender.file, toolCallId })}`,
+			operationId: guardSendOperationId(sender.file, toolCallId),
 			fingerprint: "",
 			actor,
 			version: VERSION,
