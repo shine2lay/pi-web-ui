@@ -9,6 +9,7 @@ import { InboxHelperTickets, type HelperTicketAcceptancePorts } from "./inbox-he
 import type { loadHelperAuthority } from "./inbox-helper-authority.js";
 import { startTaskChat } from "./task-chat-start.js";
 import { inboxDigest } from "./inbox-home-reader.js";
+import { samePath } from "./identities.js";
 import type { InboxClass, InboxNeed, InboxOutcome, InboxPriority } from "./shared/inbox-wire.js";
 import type { TaskStartHooks } from "./task-chat-start.js";
 import type { RoleMessageSender, RoleMessageSendInput } from "./role-messages.js";
@@ -47,7 +48,9 @@ export type InboxToolDecision = { allowed: true } | { allowed: false; code: stri
 export interface InboxHelperHostPorts {
 	runtime: InboxRuntime;
 	/** Actual canonical HOME journal/admission and native command lane; missing refuses. */
-	taskTransport?: HelperTicketAcceptancePorts;
+	taskTransport?: HelperTicketAcceptancePorts | ((role: string) => HelperTicketAcceptancePorts | undefined);
+	/** Current canonical role HOME, reread for every binding/acceptance fence. */
+	home(role: string): string | undefined;
 	allocate(role: string): { sessionId: string; sessionFile: string };
 	/** Hashes/sealed names come from existing identity canonical primitives. */
 	seal(role: string): Promise<InboxHelperSeal>;
@@ -113,7 +116,6 @@ export class InboxHelperHost {
 	}
 	/** Trusted runtime.queue.accept target, invoked while the canonical key coordinator is held. */
 	acceptTask(intent: InboxTaskIntent, opRef?: string): Promise<InboxTaskResult> {
-		const transport = this.ports.taskTransport;
 		const record = [...this.sessions.values()].find(
 			(candidate) =>
 				!candidate.ended &&
@@ -122,7 +124,12 @@ export class InboxHelperHost {
 				inboxEffectKey(candidate.claim.key, "task") === intent.opKey &&
 				inboxEffectId(intent.opKey, candidate.claim) === intent.effectId,
 		);
-		if (!record || !transport || !opRef) return Promise.resolve({ status: "refused", code: "E_RPI_STALE_LEASE" });
+		if (!record || !opRef) return Promise.resolve({ status: "refused", code: "E_RPI_STALE_LEASE" });
+		const transport =
+			typeof this.ports.taskTransport === "function"
+				? this.ports.taskTransport(record.launch.role)
+				: this.ports.taskTransport;
+		if (!transport) return Promise.resolve({ status: "refused", code: "E_RPI_UNKNOWN" });
 		return this.tickets.accept(record.claim, intent, opRef, transport);
 	}
 	consumeHelperAdd(homeSession: string, bearer: string) {
@@ -170,6 +177,11 @@ export class InboxHelperHost {
 	}
 	private requireCurrent(claim: InboxClaim): void {
 		this.ports.runtime.requireCurrent(claim);
+		const record = [...this.sessions.values()].find((row) => row.claim.session === claim.session);
+		if (record) {
+			const home = this.ports.home(record.launch.role);
+			if (!home || !samePath(home, record.launch.homeChat)) throw error("E_RPI_STALE_LEASE");
+		}
 	}
 	inboxHelperBinding(sessionId: string): InboxHelperBinding | undefined {
 		const record = this.sessions.get(sessionId);
@@ -239,6 +251,8 @@ export class InboxHelperHost {
 		}
 	}
 	private async admitRole(admission: InboxHelperAdmission): Promise<readonly InboxHelperLaunch[]> {
+		const home = this.ports.home(admission.role);
+		if (!home || !samePath(home, admission.homeChat)) throw error("E_RPI_TARGET");
 		const read = this.ports.runtime.read(admission.role);
 		if (read.status !== "ok") throw error("E_RPI_UNKNOWN");
 		const candidates = read.items.filter(

@@ -1,4 +1,4 @@
-import type { InboxClaim } from "./inbox-runtime.js";
+import type { InboxClaim, InboxQueuePort, InboxRuntimePorts } from "./inbox-runtime.js";
 import type { InboxLine, InboxView } from "./shared/inbox-wire.js";
 
 export type InboxMutation<Line extends InboxLine = InboxLine> = Line extends unknown
@@ -9,6 +9,11 @@ export type InboxMutation<Line extends InboxLine = InboxLine> = Line extends unk
  * Helpers consume this port; they must not create another ledger/store or copy lease checks.
  * append uses the canonical codec, sequence, content hash and fsync writer.
  */
+/** One queue resolution for task acceptance and recovery; shared runtimes serve several HOME queues. */
+export function inboxQueueForRole(ports: InboxRuntimePorts, role: string): InboxQueuePort | undefined {
+	return typeof ports.queue === "function" ? ports.queue(role) : ports.queue;
+}
+
 export interface InboxCoordination {
 	item(): InboxView | undefined;
 	current(claim: InboxClaim, ending?: boolean): InboxView;

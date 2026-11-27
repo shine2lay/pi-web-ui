@@ -45,8 +45,14 @@ it("restart reconciles task journal without asking reply guard and leaves HOME a
 		throw new Error("after card append");
 	};
 	await expect(taskInboxHelper(w.h.runtime, w.claim, plan, "operation")).rejects.toThrow("after card append");
+	const resolved: string[] = [];
+	w.h.runtime.ports.queue = (role) => {
+		resolved.push(role);
+		return role === "beta" ? w.port : undefined;
+	};
 	const restarted = new InboxRuntime(w.h.runtime.ports);
 	await restarted.recover();
+	expect(resolved.length > 0 && resolved.every((role) => role === "beta")).toBe(true);
 	const view = restarted.read("beta");
 	if (view.status !== "ok") throw new Error("unknown view");
 	expect(view.items[0].lifecycle.effect).toMatchObject({

@@ -1,5 +1,5 @@
 /** Canonical inbox coordinator; helper callers require the separately installed trusted host. */
-import type { InboxCoordination } from "./inbox-coordination.js";
+import { inboxQueueForRole, type InboxCoordination } from "./inbox-coordination.js";
 import { prepareNativeDispatch, receiptNativeDispatch, type NativeDispatch } from "./inbox-native-dispatch.js";
 import { randomUUID } from "node:crypto";
 import { claimInboxHelper, inboxEffectKey, taskInboxHelper } from "./inbox-helper-coordinator.js";
@@ -30,7 +30,7 @@ export interface InboxRuntimePorts {
 		  }
 		| undefined;
 	/** HOME queue's canonical command/journal boundary, not a second task store. */
-	queue?: InboxQueuePort;
+	queue?: InboxQueuePort | ((role: string) => InboxQueuePort | undefined);
 }
 export interface InboxTaskIntent {
 	homeSession: string;
@@ -285,7 +285,7 @@ export class InboxRuntime {
 		if (intent.effect === "task")
 			return reconcileInboxTask(
 				intent,
-				this.ports.queue,
+				inboxQueueForRole(this.ports, item.role),
 				{
 					item: () => this.item(intent.key),
 					lines: () => this.ledger.read().filter((line) => line.key === intent.key),

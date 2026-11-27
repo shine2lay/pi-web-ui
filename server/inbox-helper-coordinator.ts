@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { inboxDigest } from "./inbox-home-reader.js";
+import { inboxQueueForRole } from "./inbox-coordination.js";
 import type { InboxClaim, InboxClaimResult, InboxRuntime, InboxTaskResult } from "./inbox-runtime.js";
 import { inboxClaimable } from "./shared/inbox-wire.js";
 
@@ -62,7 +63,7 @@ export function taskInboxHelper(
 	const opKey = inboxEffectKey(claim.key, "task");
 	return runtime.coordinate(claim.key, async (context) => {
 		const item = context.current(claim);
-		const queue = runtime.ports.queue;
+		const queue = inboxQueueForRole(runtime.ports, item.role);
 		if (!queue || !opRef) return refused("E_RPI_UNKNOWN");
 		const source = runtime.ports.messages.byId(item.source.ref);
 		if (!source || !["question", "request", "reply"].includes(source.kind)) return refused("E_RPI_TARGET");

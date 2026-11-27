@@ -65,6 +65,7 @@ async function hostFixture(queue?: import("../../server/inbox-runtime.js").Inbox
 	};
 	const ports: InboxHelperHostPorts = {
 		runtime: h.runtime,
+		home: (role) => (role === "beta" ? (queue?.homeSession ?? B) : undefined),
 		allocate: () => {
 			const id = `helper-${++serial}`;
 			const file = chat(id);
@@ -329,6 +330,11 @@ it("actual helper host routes task acceptance through secret capability to nativ
 		},
 	};
 	const f = await hostFixture(queue);
+	const roles: string[] = [];
+	f.h.runtime.ports.queue = (role) => {
+		roles.push(role);
+		return role === "beta" ? queue : undefined;
+	};
 	host = f.host;
 	const bearers: string[] = [];
 	f.ports.taskTransport = {
@@ -351,6 +357,7 @@ it("actual helper host routes task acceptance through secret capability to nativ
 	expect(q.home.state().tasks).toHaveLength(1);
 	expect(q.helper.state().tasks).toHaveLength(0);
 	expect(bearers).toHaveLength(1);
+	expect(roles.length > 0 && roles.every((role) => role === "beta")).toBe(true);
 	const ledger = JSON.stringify(f.h.runtime.audit("beta", "beta"));
 	const transcript = readFileSync(helper.sessionFile, "utf8");
 	expect(ledger.includes(bearers[0])).toBe(false);
@@ -387,6 +394,14 @@ it("native message tool uses bound helper coordinator, not ordinary send or appr
 	expect(
 		f.h.w.rm.rows(Number.POSITIVE_INFINITY).filter((row) => row.kind === "reply" && row.replyTo === f.h.id),
 	).toHaveLength(1);
+});
+it("changed canonical HOME fences the helper without rebinding its original journal entry", async () => {
+	const f = await hostFixture();
+	const [helper] = await f.host.admit({ role: "beta", homeChat: B, homeWorking: true, k: 3 });
+	f.ports.home = () => chat("changed-home");
+	expect(() => f.host.inboxHelperBinding(helper.sessionId)).toThrow("E_RPI_STALE_LEASE");
+	await expect(f.host.inboxQueueAdd(helper.sessionId, plan)).rejects.toThrow("E_RPI_STALE_LEASE");
+	expect(f.h.runtime.audit("beta", "beta").some((line) => line.op === "effect_intent")).toBe(false);
 });
 it("native release returns the original to HOME and stores only the optional note hash", async () => {
 	const f = await hostFixture();
