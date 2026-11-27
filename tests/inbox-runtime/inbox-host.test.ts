@@ -19,10 +19,14 @@ import {
 	type InboxHelperRegistryHost,
 } from "../../server/inbox-helper-host.js";
 import { runQueueCloseChat, type QueueCloseHostContext } from "../../server/queue-chat-lane.js";
-import { A, B, chat, send, useGuardWorld } from "../../tests/unit/role-message-guard-host-harness.js";
+import { A, B, chat, send, who, useGuardWorld } from "../../tests/unit/role-message-guard-host-harness.js";
 import { setup } from "./inbox-world.js";
 import { caseOf } from "./inbox-corpora.js";
 import { fixture as queueFixture, plan } from "./inbox-queue-fixture.js";
+import { makeMessageRoleTool } from "../../server/role-message-tool.js";
+import { makeInboxReleaseTool } from "../../server/inbox-helper-release-tool.js";
+import { installQueueHost, type QueueHostImpl } from "../../server/queue-host.js";
+import { roleMessageText } from "../../server/role-messages.js";
 
 useGuardWorld();
 async function hostFixture(queue?: import("../../server/inbox-runtime.js").InboxQueuePort) {
@@ -352,4 +356,73 @@ it("actual helper host routes task acceptance through secret capability to nativ
 	expect(ledger.includes(bearers[0])).toBe(false);
 	expect(transcript.includes(bearers[0])).toBe(false);
 	expect(f.h.w.rm.byId(f.h.id)?.replyId).toBeUndefined();
+});
+it("native message tool uses bound helper coordinator, not ordinary send or approval fallback", async () => {
+	const f = await hostFixture();
+	const [helper] = await f.host.admit({ role: "beta", homeChat: B, homeWorking: true, k: 3 });
+	const source = f.h.w.rm.byId(f.h.id)!;
+	const sender = who(f.h.w, "beta", helper.sessionFile, roleMessageText(source));
+	const tool = makeMessageRoleTool({
+		service: () => f.h.w.rm,
+		guard: () => f.h.w.host,
+		sender: () => sender,
+		helperReply: (boundSender) => (input, id) => f.host.inboxHelperReply(helper.sessionId, boundSender, input, id),
+	});
+	const approval = vi.spyOn(f.h.w.host, "approval");
+	await expect(
+		tool.execute("forbidden-owner-ask", { approval: { action: "request" } }, undefined, undefined, {} as never),
+	).rejects.toThrow("E_RPI_ARG_DENIED");
+	expect(approval).not.toHaveBeenCalled();
+	await tool.execute(
+		"bound-helper-reply",
+		{ kind: "reply", to: "alpha", replyTo: f.h.id, text: "Fixture reply" },
+		undefined,
+		undefined,
+		{} as never,
+	);
+	expect(typeof f.h.w.rm.byId(f.h.id)?.replyId).toBe("string");
+	expect(
+		f.h.runtime.audit("beta", "beta").filter((line) => line.op === "effect_done" && line.effect === "reply"),
+	).toHaveLength(1);
+	expect(
+		f.h.w.rm.rows(Number.POSITIVE_INFINITY).filter((row) => row.kind === "reply" && row.replyTo === f.h.id),
+	).toHaveLength(1);
+});
+it("native release returns the original to HOME and stores only the optional note hash", async () => {
+	const f = await hostFixture();
+	const [helper] = await f.host.admit({ role: "beta", homeChat: B, homeWorking: true, k: 3 });
+	const globals = globalThis as Record<symbol, unknown>;
+	const before = globals[INBOX_HELPER_HOST_KEY];
+	const host = Object.assign(f.host, { validateRawToolInvocation: () => ({ status: "unavailable" }) });
+	const remove = installQueueHost(host as unknown as QueueHostImpl);
+	try {
+		const tool = makeInboxReleaseTool();
+		const ctx = {
+			sessionManager: {
+				getSessionId: () => helper.sessionId,
+				getBranch: () => [...f.ports.entries!(helper.sessionId)],
+			},
+		};
+		const note = "Fixture-only reason requiring HOME review";
+		await tool.execute("release", { need: "check", note }, undefined, undefined, ctx as never);
+		const lines = f.h.runtime.audit("beta", "beta");
+		const release = lines.find((line) => line.op === "release");
+		expect(release).toMatchObject({
+			op: "release",
+			reason: "needs_home",
+			need: "check",
+			noteSha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+		});
+		expect(JSON.stringify(lines).includes(note)).toBe(false);
+		expect(f.h.w.rm.byId(f.h.id)?.replyId).toBeUndefined();
+		await expect(
+			tool.execute("ordinary", { need: "check" }, undefined, undefined, {
+				sessionManager: { getSessionId: () => "ordinary", getBranch: () => [] },
+			} as never),
+		).rejects.toThrow("E_RPI_HELPER_ENTRY");
+	} finally {
+		remove();
+		if (before === undefined) delete globals[INBOX_HELPER_HOST_KEY];
+		else globals[INBOX_HELPER_HOST_KEY] = before;
+	}
 });

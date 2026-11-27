@@ -36,6 +36,15 @@ import { homeInboxReply } from "./inbox-home-host.js";
 export interface MessageRoleHost {
 	/** The sending chat as the server knows it; a string = why it can't send. */
 	sender(): RoleMessageSender | string;
+	/** Trusted bound-helper route, resolved from server session metadata; never ordinary-send fallback. */
+	helperReply?(
+		sender: RoleMessageSender,
+	):
+		| ((
+				input: RoleMessageSendInput,
+				callId: string,
+		  ) => Promise<import("./role-message-guard-host.js").RoleMessageGuardSendResult>)
+		| undefined;
 	/** The server's role message service (absent: not wired). */
 	service(): RoleMessages | undefined;
 	/** role-message-ladder: the approval ladder (absent: native selected free-chain rule). */
@@ -148,6 +157,8 @@ export function makeMessageRoleTool(host: MessageRoleHost): ToolDefinition {
 				service.noteRefused(undefined, p.to, p.kind, sender);
 				throw new Error(sender);
 			}
+			const helperReply = host.helperReply?.(sender);
+			if (helperReply && p.approval) throw new Error("E_RPI_ARG_DENIED");
 			const guard = host.guard?.();
 			if (p.approval) {
 				if (!guard || guard.state.status !== "ready") {
@@ -186,7 +197,9 @@ export function makeMessageRoleTool(host: MessageRoleHost): ToolDefinition {
 				...(p.tags !== undefined ? { tags: p.tags } : {}),
 				...(p.confirmNewTag !== undefined ? { confirmNewTag: p.confirmNewTag } : {}),
 			};
-			const inbox = await homeInboxReply(sender, { ...input, grant: p.grant } as RoleMessageSendInput, _id);
+			const inbox = helperReply
+				? await helperReply(p as RoleMessageSendInput, _id)
+				: await homeInboxReply(sender, { ...input, grant: p.grant } as RoleMessageSendInput, _id);
 			const res =
 				inbox ?? (guard ? await guard.send(sender, { ...input, grant: p.grant }, _id) : service.send(sender, input));
 			if (!res.ok) {

@@ -63,7 +63,7 @@ export function decodeInboxView(input: unknown): InboxDecode<InboxView> {
 
 const ops: Record<string, [string, string]> = {
 	claim: ["leaseId epoch holder", ""],
-	release: ["leaseId epoch reason", "need"],
+	release: ["leaseId epoch reason", "need noteSha256"],
 	attempt: ["n leaseId epoch outcome", "cause passive"],
 	effect_intent: ["leaseId epoch effect opKey payloadSha256 opRef", ""],
 	effect_done: ["leaseId epoch effect opKey resultRef", ""],
@@ -112,6 +112,7 @@ function validLine(l: unknown): boolean {
 	}
 	if (one(l.op, "effect_intent effect_done") && (!one(l.effect, "reply task") || !hash(l.opKey))) return false;
 	if (l.op === "effect_intent" && !hash(l.payloadSha256)) return false;
+	if (l.op === "release" && "noteSha256" in l && (l.reason !== "needs_home" || !hash(l.noteSha256))) return false;
 	if (
 		l.op === "alarm" &&
 		"cause" in l &&

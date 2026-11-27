@@ -1,21 +1,40 @@
-import type { InboxHelperHost } from "./inbox-helper-host.js";
+import { INBOX_HELPER_HOST_KEY, type InboxHelperHost } from "./inbox-helper-host.js";
 
 export type InboxHelperQueueMethods = Pick<
 	InboxHelperHost,
-	"inboxHelperBinding" | "inboxQueueAdd" | "consumeHelperAdd"
+	| "inboxHelperBinding"
+	| "inboxHelperIdentity"
+	| "inboxHelperReply"
+	| "inboxQueueAdd"
+	| "consumeHelperAdd"
+	| "inboxRelease"
 >;
 
 /** One existing queue-host facade. Partial capability installation is a wiring error. */
 export function inboxHelperQueueFacade(
 	impl: Partial<InboxHelperQueueMethods> & { validateRawToolInvocation?: unknown },
 ): Partial<InboxHelperQueueMethods> {
-	const methods = [impl.inboxHelperBinding, impl.inboxQueueAdd, impl.consumeHelperAdd];
+	const methods = [
+		impl.inboxHelperBinding,
+		impl.inboxHelperIdentity,
+		impl.inboxHelperReply,
+		impl.inboxQueueAdd,
+		impl.consumeHelperAdd,
+		impl.inboxRelease,
+	];
 	if (methods.every((method) => method === undefined)) return {};
 	if (!methods.every((method) => typeof method === "function") || typeof impl.validateRawToolInvocation !== "function")
 		throw new Error("E_RPI_HELPER_ENTRY");
 	return {
 		inboxHelperBinding: (sessionId) => impl.inboxHelperBinding!(sessionId),
+		inboxHelperIdentity: (sessionId, entries) => impl.inboxHelperIdentity!(sessionId, entries),
+		inboxHelperReply: (sessionId, sender, input, callId) => impl.inboxHelperReply!(sessionId, sender, input, callId),
 		inboxQueueAdd: (sessionId, params) => impl.inboxQueueAdd!(sessionId, params),
 		consumeHelperAdd: (home, bearer) => impl.consumeHelperAdd!(home, bearer),
+		inboxRelease: (sessionId, need, note) => impl.inboxRelease!(sessionId, need, note),
 	};
+}
+/** Look up the same frozen host object; no secondary registry or cached authority. */
+export function installedInboxHelpers(): Partial<InboxHelperQueueMethods> | undefined {
+	return (globalThis as Record<symbol, unknown>)[INBOX_HELPER_HOST_KEY] as Partial<InboxHelperQueueMethods> | undefined;
 }

@@ -2016,6 +2016,8 @@ export class RoleMessageGuardHost {
 		input: RoleMessageSendInput & { grant?: unknown },
 		toolCallId: string,
 		expectedInboxOperationRef?: string,
+		/** Trusted runtime closure only, never a tool argument; holds/rechecks canonical helper lease. */
+		helperReplyFence?: () => boolean,
 	): Promise<RoleMessageGuardSendResult> {
 		if (
 			expectedInboxOperationRef !== undefined &&
@@ -2023,7 +2025,7 @@ export class RoleMessageGuardHost {
 		)
 			return { ok: false, error: "Not sent: inbox guard operation generation is unavailable or changed." };
 		try {
-			return await this.sendNow(sender, input, toolCallId, undefined, expectedInboxOperationRef);
+			return await this.sendNow(sender, input, toolCallId, undefined, expectedInboxOperationRef, helperReplyFence);
 		} finally {
 			if (this.status_ === "ready") await this.afterChange();
 		}
@@ -2085,6 +2087,7 @@ export class RoleMessageGuardHost {
 		toolCallId: string,
 		peer?: PeerGuardEnvelope,
 		expectedInboxOperationRef?: string,
+		helperReplyFence?: () => boolean,
 	): Promise<RoleMessageGuardSendResult> {
 		const rm = this.o.roleMessages();
 		if (!rm) return { ok: false, error: "Role messages aren't available in this app." };
@@ -2104,13 +2107,22 @@ export class RoleMessageGuardHost {
 				: peer
 					? { ok: false, error: "Not sent: sender binding unavailable." }
 					: rm.send(sender, input);
-		if (inboxQualified && (!actor.currentHome || !this.actorCurrent(actor)))
-			return { ok: false, error: "Not sent: inbox send requires the current HOME actor." };
+		const helperReply =
+			inboxQualified &&
+			!actor.currentHome &&
+			typeof helperReplyFence === "function" &&
+			input.kind === "reply" &&
+			!["grant", "approval", "confirmNewTag"].some((key) => Object.hasOwn(input, key)) &&
+			helperReplyFence();
+		if (inboxQualified && ((!actor.currentHome && !helperReply) || !this.actorCurrent(actor)))
+			return { ok: false, error: "Not sent: inbox send requires current HOME or a fenced helper reply." };
 		const refused = roleMessagesHourlyRefusal(actor.role, rm.hourlyCount(sender.role), this.policy, this.now());
 		if (refused) return { ok: false, error: refused, reason: "ordinary_hourly" };
 		const state = await this.state_();
 		if (inboxQualified && expectedInboxOperationRef !== this.inboxOperationRef(sender.file, toolCallId))
 			return { ok: false, error: "Not sent: inbox guard generation changed during preparation." };
+		if (helperReply && !helperReplyFence!())
+			return { ok: false, error: "Not sent: helper lease ended during preparation." };
 		// Ops #257 (B1, N2): approvals turned off during the read (another server took the lock, another call failed).
 		if (this.offNow())
 			return {

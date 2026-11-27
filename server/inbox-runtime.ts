@@ -385,6 +385,13 @@ export class InboxRuntime {
 					return { code: "E_RPI_TARGET" };
 				if (item.lifecycle.receipt.semantic)
 					return { code: "E_RPI_ALREADY_REPLIED", resultRef: item.lifecycle.receipt.semantic };
+				const holder = this.ledger
+					.read()
+					.filter((line) => line.key === claim.key && line.op === "claim")
+					.at(-1);
+				const helper = holder?.op === "claim" && holder.holder.kind === "helper";
+				if (helper && ["grant", "approval", "confirmNewTag"].some((key) => Object.hasOwn(input, key)))
+					return { code: "E_RPI_ARG_DENIED" };
 				if (
 					item.lifecycle.effect &&
 					!(item.lifecycle.effect.kind === "task" && item.lifecycle.effect.status === "accepted")
@@ -417,7 +424,19 @@ export class InboxRuntime {
 					opRef,
 				});
 				// The qualified guard path never falls back to an untracked native send.
-				await this.ports.guard.send(sender, input, toolCallId, opRef);
+				await this.ports.guard.send(
+					sender,
+					input,
+					toolCallId,
+					opRef,
+					helper
+						? () => {
+								// Nonserializable host closure; the same canonical item lock stays held through guard commit.
+								this.current(claim);
+								return sender.file === claim.session && sender.role === item.role;
+							}
+						: undefined,
+				);
 				const intent = inboxPendingIntents(this.ledger.read()).find((i) => i.key === claim.key)!;
 				const state = await this.reconcile(intent);
 				if (state === "done") return { resultRef: this.item(claim.key)?.lifecycle.receipt.semantic ?? undefined };

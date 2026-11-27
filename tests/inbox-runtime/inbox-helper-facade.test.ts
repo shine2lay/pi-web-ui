@@ -17,6 +17,9 @@ function implementation(): QueueHostImpl {
 	return {
 		validateRawToolInvocation: () => ({ status: "unavailable" }),
 		inboxHelperBinding: (id: string) => (id === "fixture-session" ? binding : undefined),
+		inboxHelperIdentity: (id: string) => (id === "fixture-session" ? binding : undefined),
+		inboxHelperReply: async () => ({ ok: false, error: "E_RPI_UNKNOWN" }),
+		inboxRelease: async () => undefined,
 		inboxQueueAdd: async () => ({ status: "refused", code: "E_RPI_UNKNOWN" }),
 		consumeHelperAdd: () => undefined,
 	} as unknown as QueueHostImpl;

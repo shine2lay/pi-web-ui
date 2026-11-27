@@ -443,6 +443,9 @@ import { rememberWorkerTask, roleMessageTagFacts } from "./role-message-tag-fact
 import { admitRoleMailAtResume, noteAtRoleMailBoundary } from "./role-mail-boundary.js";
 import { InboxHomeHost, configureInboxHome, initializeInboxHome, installHomeInboxBoundary } from "./inbox-home-host.js";
 import { roleMessageDeliveryHow } from "./role-message-delivery-how.js";
+import { installedInboxHelpers } from "./inbox-helper-queue-facade.js";
+import { makeInboxReleaseTool } from "./inbox-helper-release-tool.js";
+import { roleMessageText } from "./role-messages.js";
 import {
 	installPromptStartGuard,
 	promptStartPending,
@@ -5284,6 +5287,18 @@ export class ClientSession {
 			service: () => roleMessageService ?? undefined,
 			guard: () => roleGuardService ?? undefined,
 			proofCheck: () => proofCheckGateService ?? undefined,
+			helperReply: (sender) => {
+				const conv = target();
+				if (!conv) return undefined;
+				const manager = conv.session.sessionManager;
+				const helpers = installedInboxHelpers();
+				const binding = helpers?.inboxHelperIdentity?.(manager.getSessionId(), manager.getBranch());
+				if (!binding) return undefined;
+				const source = roleMessageService?.byId(binding.msgId);
+				if (!source || !sender.guard || !helpers?.inboxHelperReply) throw new Error("E_RPI_UNKNOWN");
+				const boundSender = { ...sender, guard: { ...sender.guard, lastUserText: roleMessageText(source) } };
+				return (input, callId) => helpers.inboxHelperReply!(manager.getSessionId(), boundSender, input, callId);
+			},
 			sender: (): RoleMessageSender | string => {
 				const conv = target();
 				if (!conv) return "This chat isn't open any more.";
@@ -6382,6 +6397,7 @@ export class ClientSession {
 					// role-messages: message another role's chat. Registered everywhere; pi-identity offers it only
 					// in chats with a role, and it refuses chats without one and helper chats (subagents).
 					makeMessageRoleTool(this.roleMessageHost(ownerId)),
+					makeInboxReleaseTool(),
 					makeRuntimeConsultTool({
 						session: () => bridgeAnchor.session!,
 						services,
@@ -9256,6 +9272,11 @@ export class ClientSession {
 	private static identityOfConv(conv: Conversation): UiChatIdentity | undefined {
 		const { identities } = identityRegistry();
 		if (identities.length === 0) return undefined;
+		try {
+			const manager = conv.session.sessionManager;
+			const helper = installedInboxHelpers()?.inboxHelperIdentity?.(manager.getSessionId(), manager.getBranch());
+			if (helper) return uiChatIdentity(helper.role, identities);
+		} catch { return undefined; } // Stale helper authority never falls back to cached/plain role.
 		let onBranch = conv.identityCache?.onBranch;
 		let file: string | undefined;
 		try {

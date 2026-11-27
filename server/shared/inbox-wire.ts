@@ -49,7 +49,7 @@ export type InboxLine = {
 	contentHash: string;
 } & (
 	| ({ op: "claim"; holder: { kind: "home" | "helper"; role: string; session: string } } & InboxFence)
-	| ({ op: "release" } & InboxFence &
+	| ({ op: "release"; noteSha256?: string } & InboxFence &
 			({ reason: "needs_home"; need: InboxNeed } | { reason: "spawn_failed"; need?: never }))
 	| ({
 			op: "attempt";

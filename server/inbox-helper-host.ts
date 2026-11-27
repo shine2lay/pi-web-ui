@@ -8,8 +8,11 @@ import { claimInboxHelper, inboxEffectId, inboxEffectKey, taskInboxHelper } from
 import { InboxHelperTickets, type HelperTicketAcceptancePorts } from "./inbox-helper-tickets.js";
 import type { loadHelperAuthority } from "./inbox-helper-authority.js";
 import { startTaskChat } from "./task-chat-start.js";
+import { inboxDigest } from "./inbox-home-reader.js";
 import type { InboxClass, InboxNeed, InboxOutcome, InboxPriority } from "./shared/inbox-wire.js";
 import type { TaskStartHooks } from "./task-chat-start.js";
+import type { RoleMessageSender, RoleMessageSendInput } from "./role-messages.js";
+import type { RoleMessageGuardSendResult } from "./role-message-guard-host.js";
 
 export interface InboxHelperBinding {
 	role: string;
@@ -124,6 +127,46 @@ export class InboxHelperHost {
 	}
 	consumeHelperAdd(homeSession: string, bearer: string) {
 		return this.tickets.consumeHelperAdd(homeSession, bearer);
+	}
+	inboxHelperIdentity(
+		sessionId: string,
+		entries: Iterable<{ type: string; customType?: string; data?: unknown }>,
+	): InboxHelperBinding | undefined {
+		if (!this.sessions.has(sessionId)) return undefined;
+		const binding = this.inboxHelperBinding(sessionId)!;
+		const parsed = this.ports.authority?.readEntry(entries);
+		if (
+			parsed?.result !== "valid" ||
+			parsed.entry.id !== binding.role ||
+			Object.entries(parsed.entry.inbox).some(([key, value]) => binding[key as keyof InboxHelperBinding] !== value)
+		)
+			throw error("E_RPI_HELPER_ENTRY");
+		return binding;
+	}
+	async inboxHelperReply(
+		sessionId: string,
+		sender: RoleMessageSender,
+		input: RoleMessageSendInput,
+		callId: string,
+	): Promise<RoleMessageGuardSendResult> {
+		const record = this.sessions.get(sessionId);
+		if (!record || !this.ports.entries) return { ok: false, error: "E_RPI_UNKNOWN" };
+		try {
+			this.inboxHelperIdentity(sessionId, this.ports.entries(sessionId));
+			const result = await this.ports.runtime.reply(record.claim, sender, input, callId);
+			if (result.code) return { ok: false, error: result.code };
+			const reply = result.resultRef && this.ports.runtime.ports.messages.byId(result.resultRef);
+			return reply
+				? {
+						ok: true,
+						record: reply,
+						paused: this.ports.runtime.ports.messages.paused,
+						targetChat: "the chat that asked",
+					}
+				: { ok: false, error: "E_RPI_UNKNOWN" };
+		} catch (failure) {
+			return { ok: false, error: (failure as { code?: string })?.code ?? "E_RPI_UNKNOWN" };
+		}
 	}
 	private requireCurrent(claim: InboxClaim): void {
 		this.ports.runtime.requireCurrent(claim);
@@ -330,7 +373,11 @@ export class InboxHelperHost {
 		}
 		await this.cleanup(record);
 	}
-	async release(sessionId: string, need: InboxNeed): Promise<void> {
+	inboxRelease(sessionId: string, need: InboxNeed, note?: string): Promise<void> {
+		return this.release(sessionId, need, note);
+	}
+	async release(sessionId: string, need: InboxNeed, note?: string): Promise<void> {
+		if (note !== undefined && (typeof note !== "string" || note.length > 500)) throw error("E_RPI_ARG_DENIED");
 		const record = this.sessions.get(sessionId);
 		if (!record) throw error("E_RPI_UNKNOWN");
 		if (record.ended) return;
@@ -342,6 +389,7 @@ export class InboxHelperHost {
 				epoch: record.claim.epoch,
 				reason: "needs_home",
 				need,
+				...(note === undefined ? {} : { noteSha256: inboxDigest(note) }),
 			});
 		});
 		record.ended = true;
