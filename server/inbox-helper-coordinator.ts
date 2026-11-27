@@ -1,0 +1,146 @@
+import { createHash, randomUUID } from "node:crypto";
+import { inboxDigest } from "./inbox-home-reader.js";
+import type { InboxClaim, InboxClaimResult, InboxRuntime, InboxTaskResult } from "./inbox-runtime.js";
+import { inboxClaimable } from "./shared/inbox-wire.js";
+
+/** U602.1 logical effect identity; not the concrete ticket/guard operation reference. */
+export function inboxEffectKey(key: string, effect: "reply" | "task"): string {
+	return createHash("sha256").update(`${key}:${effect}`).digest("hex");
+}
+const refused = (code: string, queuedTask?: number): InboxTaskResult => ({
+	status: "refused",
+	code,
+	...(queuedTask === undefined ? {} : { queuedTask }),
+});
+const accepted = (queuedTask: number): InboxTaskResult => ({
+	status: "accepted",
+	queuedTask,
+	replyOwed: true,
+	semanticReceipt: null,
+});
+
+export function claimInboxHelper(
+	runtime: InboxRuntime,
+	key: string,
+	holder: { kind: "helper"; role: string; session: string },
+): Promise<InboxClaimResult> {
+	return runtime.coordinate(key, async (context) => {
+		const item = context.item();
+		if (!item) return { code: "E_RPI_UNKNOWN" };
+		if (holder.kind !== "helper" || holder.role !== item.role || !holder.session) return { code: "E_RPI_ROLE" };
+		if (
+			item.route !== "helper_eligible" ||
+			item.effectivePriority === "P0" ||
+			item.person !== null ||
+			item.class === "passive"
+		) {
+			return { code: "E_RPI_HOME_ONLY" };
+		}
+		if (!inboxClaimable(item)) return { code: item.lifecycle.state === "claimed" ? "E_RPI_CLAIMED" : "E_RPI_NOT_OPEN" };
+		const epochs = context.lines().flatMap((line) => (line.op === "claim" ? [line.epoch] : []));
+		const fence = { leaseId: randomUUID(), epoch: Math.max(0, ...epochs) + 1 };
+		context.append({ op: "claim", holder, ...fence });
+		return { key, session: holder.session, ...fence };
+	});
+}
+
+/** The caller is the trusted helper host. Queue performs its own canonical argument/plan checks.
+ * Holding coordinate covers journal lookup through HOME acceptance; never wait for a model/network.
+ */
+export function taskInboxHelper(
+	runtime: InboxRuntime,
+	claim: InboxClaim,
+	params: Record<string, unknown>,
+	opRef: string,
+): Promise<InboxTaskResult> {
+	// Snapshot before waiting for the key. The caller supplies canonically validated ORIGINAL JSON.
+	const body: Record<string, unknown> = structuredClone(params);
+	const payloadSha256 = inboxDigest(body);
+	const opKey = inboxEffectKey(claim.key, "task");
+	return runtime.coordinate(claim.key, async (context) => {
+		const item = context.current(claim);
+		const queue = runtime.ports.queue;
+		if (!queue || !opRef) return refused("E_RPI_UNKNOWN");
+		const source = runtime.ports.messages.byId(item.source.ref);
+		if (!source || !["question", "request", "reply"].includes(source.kind)) return refused("E_RPI_TARGET");
+		const previous = context.lines().find((line) => line.op === "effect_intent" && line.effect === "task");
+		const card = await queue.find(opKey);
+		context.current(claim);
+		if (previous?.op === "effect_intent") {
+			if (previous.leaseId !== claim.leaseId || previous.epoch !== claim.epoch)
+				return refused("E_RPI_CONFLICT", card?.queuedTask);
+			if (previous.payloadSha256 !== payloadSha256) {
+				context.append({ op: "conflict", seenHash: payloadSha256 });
+				return refused("E_RPI_CONFLICT", card?.queuedTask);
+			}
+		}
+		if (card) {
+			if (!previous || card.payloadSha256 !== payloadSha256) return refused("E_RPI_CONFLICT", card.queuedTask);
+			if (
+				!context.lines().some((line) => line.op === "effect_done" && line.effect === "task" && line.opKey === opKey)
+			) {
+				context.append({
+					op: "effect_done",
+					...claimFence(claim),
+					effect: "task",
+					opKey,
+					resultRef: String(card.queuedTask),
+				});
+			}
+			return accepted(card.queuedTask);
+		}
+		if (item.lifecycle.effect && item.lifecycle.effect.kind !== "task") return refused("E_RPI_EFFECT_PENDING");
+		if (!previous)
+			context.append({
+				op: "effect_intent",
+				...claimFence(claim),
+				effect: "task",
+				opKey,
+				payloadSha256,
+				opRef,
+			});
+		const effectId = createHash("sha256").update(`${opKey}:${claim.leaseId}:${claim.epoch}`).digest("hex");
+		const result = await queue.accept({
+			homeSession: queue.homeSession,
+			effectId,
+			opKey,
+			payloadSha256,
+			params: body,
+			requester: {
+				kind: "role",
+				role: source.from.role,
+				id: source.id,
+				message: source.kind as "question" | "request" | "reply",
+				via: "inbox-helper",
+				opKey,
+				payloadSha256,
+			},
+		});
+		if (result.status === "refused") {
+			if (result.code === "E_RPI_NEEDS_HOME")
+				context.append({
+					op: "release",
+					...claimFence(claim),
+					reason: "needs_home",
+					need: "plan",
+				});
+			return result;
+		}
+		// The ordinary journal, not an optimistic callback, proves local acceptance.
+		const persisted = await queue.find(opKey);
+		if (!persisted || persisted.payloadSha256 !== payloadSha256 || persisted.queuedTask !== result.queuedTask) {
+			return refused("E_RPI_UNKNOWN");
+		}
+		context.append({
+			op: "effect_done",
+			...claimFence(claim),
+			effect: "task",
+			opKey,
+			resultRef: String(persisted.queuedTask),
+		});
+		return accepted(persisted.queuedTask);
+	});
+}
+function claimFence(claim: InboxClaim) {
+	return { leaseId: claim.leaseId, epoch: claim.epoch };
+}
