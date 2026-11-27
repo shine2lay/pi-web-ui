@@ -100,22 +100,25 @@ export function taskInboxHelper(
 				opRef,
 			});
 		const effectId = createHash("sha256").update(`${opKey}:${claim.leaseId}:${claim.epoch}`).digest("hex");
-		const result = await queue.accept({
-			homeSession: queue.homeSession,
-			effectId,
-			opKey,
-			payloadSha256,
-			params: body,
-			requester: {
-				kind: "role",
-				role: source.from.role,
-				id: source.id,
-				message: source.kind as "question" | "request" | "reply",
-				via: "inbox-helper",
+		const result = await queue.accept(
+			{
+				homeSession: queue.homeSession,
+				effectId,
 				opKey,
 				payloadSha256,
+				params: body,
+				requester: {
+					kind: "role",
+					role: source.from.role,
+					id: source.id,
+					message: source.kind as "question" | "request" | "reply",
+					via: "inbox-helper",
+					opKey,
+					payloadSha256,
+				},
 			},
-		});
+			previous?.op === "effect_intent" ? previous.opRef : opRef,
+		);
 		if (result.status === "refused") {
 			if (result.code === "E_RPI_NEEDS_HOME")
 				context.append({
