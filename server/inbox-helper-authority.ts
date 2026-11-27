@@ -1,6 +1,6 @@
 import { join, isAbsolute } from "node:path";
 import { pathToFileURL } from "node:url";
-import type { InboxHelperBinding, InboxToolDecision } from "./inbox-helper-host.js";
+import type { InboxHelperBinding, InboxHelperSeal, InboxToolDecision } from "./inbox-helper-host.js";
 
 /** Transport shapes only. Parsing, schema validation and policy stay in their canonical owners. */
 interface EntryLike {
@@ -50,8 +50,13 @@ export async function loadHelperAuthority(identityRoot: string, ports: HelperAut
 	if (typeof entry.readInboxHelperEntry !== "function" || typeof validation.readValidatedInvocation !== "function") {
 		throw new Error("E_RPI_HELPER_ENTRY");
 	}
+	const decision = (await import(pathToFileURL(join(identityRoot, "inbox-helper/decision.ts")).href)) as {
+		validHelperSeal(value: unknown): value is InboxHelperSeal;
+	};
+	if (typeof decision.validHelperSeal !== "function") throw new Error("E_RPI_HELPER_ENTRY");
 	return {
 		readEntry: entry.readInboxHelperEntry,
+		validSeal: decision.validHelperSeal,
 		async authorize(
 			key: InvocationKey,
 			entries: Iterable<EntryLike>,
