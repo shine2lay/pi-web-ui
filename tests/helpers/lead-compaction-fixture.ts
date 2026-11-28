@@ -9,17 +9,27 @@ import {
 	ModelRuntime,
 	SessionManager,
 	SettingsManager,
+	type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
-import { fauxProvider } from "@earendil-works/pi-ai";
+import { fauxProvider, type FauxResponseStep } from "@earendil-works/pi-ai";
 import { LeadCompactionHost, type LeadHostPorts } from "../../server/lead-compaction-host.js";
 import type { Prepared } from "../../server/lead-compaction-contract.js";
 import type { LeadAdmission } from "../../server/lead-compaction-admission.js";
 
 export async function nativeFixture(
-	options: { inputHold?: Promise<void>; admission?: LeadAdmission; leadingProtected?: boolean } = {},
+	options: {
+		inputHold?: Promise<void>;
+		admission?: LeadAdmission;
+		leadingProtected?: boolean;
+		/** Synthetic model OUTPUT for a real held turn; without it any model call throws and is counted. */
+		responses?: FauxResponseStep[];
+		/** Real registered tools; only these names are enabled. */
+		customTools?: ToolDefinition[];
+		retry?: { enabled: boolean; maxRetries: number; baseDelayMs: number };
+	} = {},
 ) {
 	const root = mkdtempSync(join(tmpdir(), "lead-host-"));
-	const settingsManager = SettingsManager.inMemory();
+	const settingsManager = SettingsManager.inMemory(options.retry ? { retry: options.retry } : undefined);
 	const modelRuntime = await ModelRuntime.create({
 		authPath: join(root, "auth.json"),
 		modelsPath: null,
@@ -28,12 +38,14 @@ export async function nativeFixture(
 	const faux = fauxProvider({ provider: "lead-host-no-call", models: [{ id: "m" }] });
 	modelRuntime.registerNativeProvider(faux.provider);
 	let modelCalls = 0;
-	faux.setResponses([
-		() => {
-			modelCalls++;
-			throw new Error("unexpected-model-call");
-		},
-	]);
+	faux.setResponses(
+		options.responses ?? [
+			() => {
+				modelCalls++;
+				throw new Error("unexpected-model-call");
+			},
+		],
+	);
 	let handledInputs = 0;
 	const resourceLoader = new DefaultResourceLoader({
 		cwd: root,
@@ -86,7 +98,8 @@ export async function nativeFixture(
 				agentDir: root,
 				modelRuntime,
 				model: faux.getModel("m"),
-				tools: [],
+				tools: (options.customTools ?? []).map((tool) => tool.name),
+				customTools: options.customTools,
 				resourceLoader,
 				sessionManager,
 				settingsManager,
@@ -153,6 +166,8 @@ export async function nativeFixture(
 		boundary,
 		ticket,
 		modelCalls: () => modelCalls,
+		/** Scripted provider calls actually made (scalar only; no request is read). */
+		providerCalls: () => faux.state.callCount,
 		handledInputs: () => handledInputs,
 		busy: () => {
 			busy = true;

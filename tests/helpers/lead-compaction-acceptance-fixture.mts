@@ -32,7 +32,7 @@ const [{ fixture }, { startFakeOpenViking }, { createLeadExecutor }, { readLeadH
  loadExecutor("src/v2/lead-sparse-executor.ts"),
 ]);
 export async function acceptanceFixture(cold = false, shape?: "small" | "protected" | "floor", intercept?: (request: any) => any,
- setup?: (fixture: any) => void) {
+ setup?: (fixture: any) => void, admission?: any) {
  const dir = mkdtempSync(join(tmpdir(), "joined-lead-acceptance-"));
  const server = await startFakeOpenViking({ unknownRead: "404", intercept });
  const f = fixture(dir, server.baseUrl);
@@ -64,7 +64,8 @@ export async function acceptanceFixture(cold = false, shape?: "small" | "protect
    await executor.acknowledge(prepared, result);
   },
  };
- const host = new LeadCompactionHost(ports);
+ // A3-opening-race passes the server's one process-wide admission, the domain the real open path uses.
+ const host = new LeadCompactionHost(ports, admission);
  ports.sparse = createSparseHostPorts({
   library: { ...sparsePlan, ...sparseNative, ...sparseExecutor },
   captureFence: (id: string) => host.captureFence(id), resolveHome: ports.resolveHome,

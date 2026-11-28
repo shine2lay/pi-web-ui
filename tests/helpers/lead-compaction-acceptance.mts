@@ -6,6 +6,9 @@ import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 const hostCases = new Set(["A2-sends-in-flight", "A3-generation", "A3-branch", "A3-post-validation-append"]);
+// QA256 F4: one helper per real lifecycle family; each observes native effects only.
+const busyCases = new Set(["A2-tool", "A2-retry", "A2-continuation", "A2-queued-input"]);
+const crashCases = new Set(["A4-partial-content", "A4-receipt"]);
 const executorRefusals = new Set(["A4-corrupt-receipt", "A4-same-id-new-hash", "A4-truncated-journal"]);
 const joined = new Set([
  "A1-below", "A1-settled", "A1-cold-unopened", "A1-idle", "A1-home-open", "A1-missing-usage", "A1-stale-usage",
@@ -18,6 +21,9 @@ export async function runCase(id: string, input: Readonly<Record<string, unknown
  if (nativeCases.has(id)) return runNativeCase(id);
  if (hostCases.has(id)) return (await import("./lead-compaction-host-acceptance.ts")).runCase(id, input);
  // Architecture §4i: the two prefix-era A5 cases under the sparse strategy.
+ if (busyCases.has(id)) return (await import("./lead-compaction-busy-acceptance.mts")).runBusyCase(id, input);
+ if (crashCases.has(id)) return (await import("./lead-compaction-crash-acceptance.mts")).runCrashCase(id, input);
+ if (id === "A3-opening-race") return (await import("./lead-compaction-opening-race-acceptance.mts")).runOpeningRaceCase(id, input);
  if (id === "A5-floor") return (await import("./lead-compaction-sparse-acceptance.mts")).runFloorCase();
  if (id === "A5-protected-first-v2") return (await import("./lead-compaction-sparse-acceptance.mts")).runProtectedFirstCase();
  if (executorRefusals.has(id)) {
@@ -27,13 +33,6 @@ export async function runCase(id: string, input: Readonly<Record<string, unknown
  }
  if (!joined.has(id)) {
   const reasons: Record<string, string> = {
-   "A2-tool": "requires a held real tool lifecycle",
-   "A2-retry": "requires a held real retry lifecycle",
-   "A2-continuation": "requires a held real continuation lifecycle",
-   "A2-queued-input": "requires actual pending-message delivery observation",
-   "A3-opening-race": "requires native cold writer/open coordination instrumentation",
-   "A4-partial-content": "requires interruption after partial archive writes",
-   "A4-receipt": "requires interruption after durable receipt before readback",
   };
   throw new Error(`ACTUAL_HET_ACCEPTANCE_UNSUPPORTED:${id}:${reasons[id] ?? "outside A1-A5 scope"}`);
  }
