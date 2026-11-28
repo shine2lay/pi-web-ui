@@ -12,11 +12,14 @@ const joined = new Set([
  "A3-growth", "A3-selected-content", "A3-checkpoint", "A3-protected-metadata",
  "A4-plan", "A4-refresh", "A4-applied-status", "A4-applied-below-threshold", "A5-floor",
  "A2-changed-home", "A4-readback-failure", "A4-missing-receipt",
- "A4-readback", "A4-native-append", "A5-protected-first",
+ "A4-readback", "A4-native-append",
 ]);
 export async function runCase(id: string, input: Readonly<Record<string, unknown>>): Promise<Record<string, unknown>> {
  if (nativeCases.has(id)) return runNativeCase(id);
  if (hostCases.has(id)) return (await import("./lead-compaction-host-acceptance.ts")).runCase(id, input);
+ // Architecture §4i: the two prefix-era A5 cases under the sparse strategy.
+ if (id === "A5-floor") return (await import("./lead-compaction-sparse-acceptance.mts")).runFloorCase();
+ if (id === "A5-protected-first-v2") return (await import("./lead-compaction-sparse-acceptance.mts")).runProtectedFirstCase();
  if (executorRefusals.has(id)) {
   const result = await (await loadExecutor("tests/helpers/lead-executor-acceptance.ts")).runExecutorCase(id, input);
   assert.equal(result.needsHostApply, false, "refusal must not leave an unapplied commit");
@@ -37,7 +40,7 @@ export async function runCase(id: string, input: Readonly<Record<string, unknown
  const cold = id === "A1-cold-unopened" || ["A3-selected-content", "A3-checkpoint", "A3-protected-metadata"].includes(id);
  let faultHits = 0;
  let faultEnabled = ["A4-readback", "A4-readback-failure", "A4-missing-receipt"].includes(id);
- const f = await acceptanceFixture(cold, id === "A1-stale-usage" ? "small" : ["A5-floor", "A5-protected-first"].includes(id) ? "protected" : undefined,
+ const f = await acceptanceFixture(cold, id === "A1-stale-usage" ? "small" : undefined,
   request => {
    if (!faultEnabled || request.path !== "/api/v1/content/read" ||
     (id === "A4-missing-receipt" && !request.uri.endsWith("receipt.json"))) return;
@@ -60,13 +63,6 @@ export async function runCase(id: string, input: Readonly<Record<string, unknown
    assert.equal(status.state, "blocked", "authority fault must be observed");
    return { archiveWrites: f.server.requests.filter((r: any) => r.method === "POST" && r.path.includes("content/")).length,
     cuts: f.entries().filter(e => e.type === "compaction").length };
-  }
-  if (["A5-floor", "A5-protected-first"].includes(id)) {
-   f.usage(undefined);
-   const status = await f.scheduler.requestCheck({ sessionId: f.f.fence().sessionId, trigger: "idle" });
-   return { state: status.state, cuts: f.entries().filter(e => e.type === "compaction").length,
-    visibleFailure: status.state === "protected_floor" || !!status.errorCode, protectedUnchanged: readFileSync(source).equals(before),
-    spinRetries: f.records().filter((r: any) => r.kind === "attempt").length };
   }
   if (id.startsWith("A1-")) {
    const trigger = input.trigger === "cold-unopened" ? "startup" : input.trigger ?? "settled";
