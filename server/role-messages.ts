@@ -41,16 +41,7 @@
 // ---------------------------------------------------------------------------
 
 import { createHash, randomBytes } from "node:crypto";
-import {
-	appendFileSync,
-	chmodSync,
-	existsSync,
-	mkdirSync,
-	readFileSync,
-	renameSync,
-	statSync,
-	writeFileSync,
-} from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import {
 	eachLine,
 	eachLineWith,
@@ -62,7 +53,6 @@ import {
 export { eachLineWith, firstTextOf, transcriptHasRoleMessage } from "./role-message-transcript.js";
 import { peerNoteText, type PeerBlock } from "./peer-notes.js";
 import { peerDeliveryGate, settlePeerReceipt, type PeerDeliveryHost } from "./peer-note-delivery.js";
-import { dirname } from "node:path";
 
 import { stallHint, stallReplyRefusal, stallTopic } from "./stall-hints.js";
 import { checkInitiative } from "./decision-records.js";
@@ -85,7 +75,10 @@ import type { GuardPolicy } from "./role-message-guard-contract-v2.js";
 import { readQueueEntries } from "./queue-entries-tail.js";
 import { statusHint } from "./turn-status.js";
 import { parseRoleMessagesSource, pruneRoleMessages, roleMessageDroppedFacts } from "./role-messages-source.js";
-import { fsyncDir, writeDurableBytes } from "./role-message-guard-host-files.js";
+import { fileRoleMessagePersistence, type RoleMessagePersistence } from "./role-message-persistence.js";
+export type { RoleMessagePersistence } from "./role-message-persistence.js";
+import { roleMessageEvidenceText, roleMessageIdOf } from "./role-message-evidence.js";
+export { roleMessageIdOf } from "./role-message-evidence.js";
 import { ROLE_MESSAGES_KEEP, ROLE_REPORT_MAX_AGE_DAYS } from "./role-messages-source.js";
 export { readRoleMessagesSource, ROLE_MESSAGES_KEEP, ROLE_REPORT_MAX_AGE_DAYS } from "./role-messages-source.js";
 import { noRouteError, specialistRowOf, specialistStamp } from "./specialist-messages.js";
@@ -160,8 +153,6 @@ export const ROLE_CI_SENDER = { role: "app", title: "the CI watch", chat: "CI wa
 const REPORT_SETTLE_MS = 2 * 60_000;
 /** role-reports: no answer this long after delivery: recorded as none. */
 const REPORT_GIVE_UP_MS = 6 * HOUR_MS;
-
-const HEADER_RE = /^\[Role message (rm-[0-9a-f]{8}) /;
 
 /** The customType of an FYI added to a chat without a turn (host.note). */
 export const ROLE_MESSAGE_CUSTOM_TYPE = "role-message";
@@ -629,23 +620,6 @@ export function reportHeadings(text: string): { headings: boolean; missing: stri
 	return { headings: missing.length === 0, missing };
 }
 
-/** HOME's display-only unanswered prefix is not part of the original native message hash. */
-function roleMessageEvidenceText(text: string): string {
-	const retry =
-		/^\[Unanswered from attempt [1-9][0-9]* — reply with message_role kind "reply", replyTo "(rm-[0-9a-f]{8})"\]\n/.exec(
-			text,
-		);
-	return retry && HEADER_RE.exec(text.slice(retry[0].length))?.[1] === retry[1] ? text.slice(retry[0].length) : text;
-}
-
-/** The role message id a user message's text starts with (any text: verify it with the store). */
-export function roleMessageIdOf(text: string): string | undefined {
-	return (
-		HEADER_RE.exec(roleMessageEvidenceText(text))?.[1] ??
-		/^Peer note from task #[^\n]+\n[^\n]+\n\[Peer note (pn-[0-9a-f]{16})\]/.exec(text)?.[1]
-	);
-}
-
 export function newRoleMessageId(taken: (id: string) => boolean): string {
 	for (;;) {
 		const id = `rm-${randomBytes(4).toString("hex")}`;
@@ -825,42 +799,6 @@ export async function taskChatFinished(file: string): Promise<boolean> {
 // ---------------------------------------------------------------------------
 // The service
 // ---------------------------------------------------------------------------
-
-/** Internal synchronous I/O seam. The service still owns parsing, rotation, chain facts, notifications
- * and error handling. Production defaults to the same file operations/bytes; memory-only tests may omit
- * the unused disk copies. Not a policy, format, batching or restart/reload switch. */
-export interface RoleMessagePersistence {
-	read(file: string): string;
-	rename(from: string, to: string): void;
-	saveStore(file: string, data: unknown): void;
-	appendChains(file: string, facts: readonly unknown[]): void;
-	replaceChains(file: string, facts: readonly unknown[]): void;
-}
-
-const fileRoleMessagePersistence: RoleMessagePersistence = {
-	read: (file) => readFileSync(file, "utf8"),
-	rename: (from, to) => {
-		renameSync(from, to);
-	},
-	saveStore: (file, data) => {
-		mkdirSync(dirname(file), { recursive: true });
-		const bytes = Buffer.from(JSON.stringify(data));
-		writeDurableBytes(file, bytes);
-		fsyncDir(dirname(file));
-		if (!readFileSync(file).equals(bytes)) throw new Error("native role-message persistence readback mismatch");
-	},
-	appendChains: (file, facts) => {
-		mkdirSync(dirname(file), { recursive: true });
-		appendFileSync(file, facts.map((f) => `${JSON.stringify(f)}\n`).join(""), { mode: 0o600 });
-		chmodSync(file, 0o600);
-	},
-	replaceChains: (file, facts) => {
-		const tmp = `${file}.${process.pid}.tmp`;
-		writeFileSync(tmp, facts.map((f) => `${JSON.stringify(f)}\n`).join(""), { mode: 0o600 });
-		chmodSync(tmp, 0o600);
-		renameSync(tmp, file);
-	},
-};
 
 export class RoleMessages {
 	private data: StoreFile = { v: FILE_VERSION, paused: false, messages: [] };

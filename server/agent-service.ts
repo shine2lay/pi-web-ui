@@ -456,7 +456,6 @@ import { RoleMessageGuardHost } from "./role-message-guard-host.js";
 import { rememberWorkerTask, roleMessageTagFacts } from "./role-message-tag-facts.js";
 import { admitRoleMailAtResume, noteAtRoleMailBoundary } from "./role-mail-boundary.js";
 import { InboxHomeHost, configureInboxHome, initializeInboxHome, installHomeInboxBoundary } from "./inbox-home-host.js";
-import { nativeBaselinePins } from "./inbox-native-baseline.js";
 import { roleMessageDeliveryHow } from "./role-message-delivery-how.js";
 import {
 	installPromptStartGuard,
@@ -18251,7 +18250,7 @@ export class AgentService {
 		// role-messages: the store is read now (message_role works at once); delivery starts with
 		// startRoleMessages, once the restart's carry-on is done.
 		this.roleMessages = new RoleMessages(join(this.stateStore.dataDir, "role-messages.json"), {
-			retentionPins: () => nativeBaselinePins(join(this.stateStore.dataDir, "role-inbox-ledger.jsonl")),
+			retentionPins: () => InboxHomeHost.retentionPinsFor(join(this.stateStore.dataDir, "role-inbox-ledger.jsonl")),
 			orderWaiting: (rows) => inboxHomeService?.orderWaiting(rows) ?? Promise.resolve(rows),
 			roles: () => identityRegistry().identities,
 			chatState: (file) => this.queueChatState(file).state,

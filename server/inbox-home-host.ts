@@ -31,6 +31,10 @@ export function configureInboxHome(host: InboxHomeHost | undefined): void {
 
 /** Ordinary HOME integration only. No helper launch, native queue or owner-source admission. */
 export class InboxHomeHost {
+	/** Retention remains available even when this service is absent or execution is withdrawn. */
+	static retentionPinsFor(ledgerFile: string): ReadonlySet<string> {
+		return nativeBaselinePins(ledgerFile);
+	}
 	readonly runtime: InboxRuntime;
 	private metadata = new Map<string, ReturnType<NonNullable<InboxRuntimePorts["senderTask"]>> | Error>();
 	private active = new Map<string, InboxClaim>();

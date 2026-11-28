@@ -149,7 +149,7 @@ describe("RoleMessages persistence seam", () => {
 		}
 	});
 
-	it("swallows persistence failures without losing live state, chain facts or the original log messages", () => {
+	it("reports persistence uncertainty, retains the unconfirmed record and fences subsequent admissions", () => {
 		const logs: string[] = [];
 		const p: RoleMessagePersistence = {
 			...memoryRoleMessagePersistence(),
@@ -162,14 +162,13 @@ describe("RoleMessages persistence seam", () => {
 		};
 		const s = new RoleMessages("/unused/role-messages.json", host(logs), () => at, undefined, p);
 		try {
-			exercise(s, () => {});
-			expect(s.paused).toBe(false);
-			expect(s.dropped(record(1).id)).toEqual({ at, state: "replied" });
+			expect(s.admit(record(1), () => {}).ok).toBe(false);
+			expect(Boolean(s.byId(record(1).id))).toBe(true);
+			expect(s.admit(record(2), () => {}).ok).toBe(false);
+			expect(s.byId(record(2).id)).toBeUndefined();
+			expect(s.admit(record(1), () => {}).ok).toBe(false);
+			expect(s.rows(Infinity)).toHaveLength(1);
 			expect(logs).toContain("[role-messages] couldn't save the store: save failed");
-			expect(logs).toContain(
-				"[role-messages] couldn't keep the chain memory (append failed); it holds until the next restart",
-			);
-			expect(s.byId(record(3).id)?.state).toBe("waiting");
 		} finally {
 			s.stop();
 		}
