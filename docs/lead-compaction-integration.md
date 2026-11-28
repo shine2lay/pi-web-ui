@@ -139,6 +139,18 @@ private copies, archiving to a local store through `OPENVIKING_URL`. Still owed 
 An add-on-only fix does not reach the live app with `pi-web-deploy restart`: the add-on bundle is
 staged per web commit. It needs a web commit to deploy, which is why this note ships with c4b2620.
 
+## A working home may grow while its plan is only archiving (Architecture 4j)
+
+Found live on 2026-11-28: the Ops lead home archived 8 of its 18 runs in 58 minutes while the chat
+worked, every failure `E_HANDOFF_FENCE_CHANGED`, and finished only after about 25 idle minutes. The
+busiest home, the one that needs recovery most, got it last. From pi-openviking 4c99e97, append-only
+growth is no fence violation before the application's first native effect: the archived runs are frozen
+entries inside the pinned prefix, and `verify()` still catches a rewritten prefix, a moved branch, a
+foreign edit on a selected or protected entry, a compaction in the tail and a reassigned home, each with
+its own code. The ready step keeps its strict leaf check, and the host applies only when the home is
+idle with an exact fence, as before. Hit or miss is recorded in the add-on's hypothesis file once a busy
+lead home has been observed live.
+
 ## Checks and rollout
 
 Preserve frozen Ops1154 A1–A6 assertions. The external actual-host adapter must fail unsupported
