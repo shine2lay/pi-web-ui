@@ -1,5 +1,5 @@
 /** Persisted queue facts and custom-message delivery for department peer notes. */
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { validateRawToolInvocation } from "./specialist-raw-runtime.js";
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
@@ -7,16 +7,15 @@ import { identityRegistry, samePath } from "./identities.js";
 import { ownTaskOf } from "./own-task.js";
 import { taskQueueAll, taskQueueBackOwed, taskQueueHeld } from "./task-queue.js";
 import { makePeerNoteTool, sendPeerNote, PEER_NOTE_CUSTOM_TYPE, type PeerTask } from "./peer-notes.js";
-import type { RoleMessages, RoleMessageSender } from "./role-messages.js";
+import { queueEntriesOf, type RoleMessages, type RoleMessageSender } from "./role-messages.js";
 import { noteAtRoleMailBoundary } from "./role-mail-boundary.js";
 import type { RoleMessageGuardHost } from "./role-message-guard-host.js";
 
-export function peerQueueTasks(queue: string): PeerTask[] {
-	const entries = readFileSync(queue, "utf8")
-		.split("\n")
-		.filter(Boolean)
-		.map((line) => JSON.parse(line));
-	const state = taskQueueAll(entries);
+/** Through the one incremental queue reader (queue-entries-tail): a waiting peer note asks on every delivery
+ *  step, and home chats are hundreds of MB. Never parse the whole chat file on the web thread here (QA256 F1). */
+export async function peerQueueTasks(queue: string): Promise<PeerTask[]> {
+	if (!existsSync(queue)) throw new Error("peer-queue-missing");
+	const state = taskQueueAll(await queueEntriesOf(queue, true));
 	return state.tasks.map((task) => ({
 		id: task.id,
 		status: task.status,
@@ -29,9 +28,9 @@ export function peerQueueTasks(queue: string): PeerTask[] {
 	}));
 }
 
-export function readPeerTask(queue: string, id: number): PeerTask | null {
+export async function readPeerTask(queue: string, id: number): Promise<PeerTask | null> {
 	try {
-		return peerQueueTasks(queue).find((task) => task.id === id) ?? null;
+		return (await peerQueueTasks(queue)).find((task) => task.id === id) ?? null;
 	} catch {
 		return null;
 	}
@@ -105,7 +104,7 @@ export function makeRuntimePeerNoteTool(host: {
 					},
 					home_chat: home,
 					home_dept: sender.role,
-					tasks: peerQueueTasks(home),
+					tasks: await peerQueueTasks(home),
 					args: original.args,
 					call_id: callId,
 					chain,
