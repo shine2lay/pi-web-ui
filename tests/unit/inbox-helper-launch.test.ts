@@ -9,10 +9,13 @@ const roots: string[] = [];
 afterEach(() => {
 	for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
-it("launch consumes the exact allocated SDK manager with prior entries and sealed tools", async () => {
+it.each(["early", "late"])("launch keeps SDK identity/seal and reports %s turn completion once", async (timing) => {
 	const cwd = mkdtempSync(join(tmpdir(), "helper-launch-"));
 	roots.push(cwd);
-	let starts = 0;
+	let starts = 0,
+		unsubscribed = 0;
+	let notifyEnd: (() => void) | undefined;
+	const order: string[] = [];
 	let sessionId = "",
 		sessionFile = "";
 	const launcher = new InboxHelperLauncher({
@@ -28,6 +31,15 @@ it("launch consumes the exact allocated SDK manager with prior entries and seale
 			return {
 				openTaskChat: async (options, prepared) => {
 					starts++;
+					prepared.onSession?.({
+						subscribe: (listener: (event: { type: "agent_end" }) => void) => {
+							notifyEnd = () => listener({ type: "agent_end" });
+							return () => {
+								unsubscribed++;
+							};
+						},
+					} as never);
+					if (timing === "early") notifyEnd?.();
 					expect(prepared.sessionManager.getSessionId()).toBe(sessionId);
 					expect(prepared.sessionManager.getSessionFile()).toBe(sessionFile);
 					expect(
@@ -69,13 +81,23 @@ it("launch consumes the exact allocated SDK manager with prior entries and seale
 	let gates = 0;
 	await launcher.launch(binding, {
 		gate: (value) => {
-			if (value === "started") gates++;
+			if (value === "started") {
+				gates++;
+				order.push("gate");
+			}
 		},
-		ended: () => {},
+		ended: () => {
+			order.push("end");
+		},
 		givenUp: () => undefined,
 	});
 	expect(starts).toBe(1);
 	expect(gates).toBe(1);
+	if (timing === "late") expect(order).toEqual(["gate"]);
+	notifyEnd?.();
+	notifyEnd?.();
+	expect(order).toEqual(["gate", "end"]);
+	expect(unsubscribed).toBe(1);
 	await expect(launcher.launch(binding, { gate: () => {}, ended: () => {}, givenUp: () => undefined })).rejects.toThrow(
 		"E_RPI_HELPER_ENTRY",
 	);
