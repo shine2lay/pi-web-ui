@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { INSTALLED_HOME_INBOX_MODE, NativeInboxBaseline, nativeBaselinePins, type HomeInboxMode } from "./inbox-native-baseline.js";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { inheritInboxRoot, nativeInboxRoot, type NativeRoot } from "./inbox-native-dispatch.js";
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
@@ -30,6 +31,7 @@ export class InboxHomeHost {
 	private active = new Map<string, InboxClaim>();
 	private roots = new Map<string, NativeRoot>();
 	private ready = false;
+	private readonly baseline: NativeInboxBaseline;
 	private landings = new Map<string, Promise<void>>();
 	private replies = new Map<string, Promise<unknown>>();
 	/** The guard must recover before inbox intents can be qualified. */
@@ -45,6 +47,10 @@ export class InboxHomeHost {
 	}
 	async start(): Promise<void> {
 		this.ready = false;
+		if (this.mode === "temporary_native_baseline") {
+			this.baseline.start();
+			return;
+		}
 		if (this.ports.guard.state.status !== "ready")
 			throw new Error("E_RPI_UNKNOWN: approval guard unavailable; requests retained; guard recovery required");
 		await this.refresh();
@@ -54,7 +60,10 @@ export class InboxHomeHost {
 	constructor(
 		readonly ports: InboxRuntimePorts,
 		readonly homes: () => readonly Home[],
+		readonly mode: HomeInboxMode = "priority",
 	) {
+		this.baseline = new NativeInboxBaseline(ports, homes);
+		if (mode === "temporary_native_baseline") ports.messages.registerNativeAdmission((sender, input) => this.baseline.refusal(sender, input));
 		this.runtime = new InboxRuntime({
 			...ports,
 			senderTask: (file) => {
@@ -116,6 +125,7 @@ export class InboxHomeHost {
 		return result;
 	}
 	retentionPins(): ReadonlySet<string> {
+		if (this.mode === "temporary_native_baseline") return nativeBaselinePins(this.ports.ledgerFile);
 		const pins = new Set<string>();
 		for (const home of this.homes()) {
 			const read = this.runtime.read(home.id);
@@ -126,6 +136,7 @@ export class InboxHomeHost {
 		return pins;
 	}
 	async select(file: string, rows: readonly { id: string; passive: boolean }[]): Promise<string[]> {
+		if (this.mode === "temporary_native_baseline") return rows.map((r) => r.id);
 		const role = this.role(file);
 		if (!role) return rows.map((r) => r.id);
 		await this.refresh();
@@ -182,6 +193,7 @@ export class InboxHomeHost {
 		}
 	}
 	async ended(file: string, outcome: "turn_completed" | "aborted", session: AgentSession): Promise<void> {
+		if (this.mode === "temporary_native_baseline") return;
 		const claim = this.active.get(file);
 		const role = this.role(file);
 		if (!claim || !role) return;
@@ -235,6 +247,7 @@ export class InboxHomeHost {
 		input: RoleMessageSendInput,
 		toolCallId: string,
 	): Promise<RoleMessageGuardSendResult | undefined> {
+		if (this.mode === "temporary_native_baseline") return undefined;
 		const pending = (this.replies.get(sender.file) ?? Promise.resolve())
 			.catch(() => {})
 			.then(() => this.replyInTurn(sender, input, toolCallId));
@@ -295,6 +308,7 @@ export function initializeInboxHome(
 			now: Date.now,
 		},
 		homes,
+		INSTALLED_HOME_INBOX_MODE,
 	);
 	configureInboxHome(host);
 	return host;
@@ -303,11 +317,14 @@ export function initializeInboxHome(
 export function installHomeInboxBoundary(session: AgentSession): void {
 	const file = () => session.sessionFile ?? undefined;
 	installRoleMailBoundary(session, {
-		legacy: () => !service?.role(file()),
+		legacy: () => service?.mode === "temporary_native_baseline" || !service?.role(file()),
 		select: (rows) => (service && file() ? service.select(file()!, rows) : Promise.resolve(rows.map((r) => r.id))),
 		landed: (id, message) => (service && file() ? service.landed(file()!, id, session, message) : Promise.resolve()),
 		ended: (outcome) => (service && file() ? service.ended(file()!, outcome, session) : Promise.resolve()),
 	});
+}
+export function homeInboxApprovalsUnavailable(): boolean {
+	return service?.mode === "temporary_native_baseline";
 }
 export function homeInboxReply(
 	sender: RoleMessageSender,

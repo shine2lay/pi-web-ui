@@ -1013,6 +1013,15 @@ export class RoleMessageGuardHost {
 			identityRevision: this.revision(def),
 		};
 	}
+	/** Native baseline proof only: owning the writer does not resolve its held operation. */
+	nativeWriterToken(): string | null {
+		return this.lock.ownershipToken();
+	}
+	nativeActorCurrent(sender: RoleMessageSender): boolean {
+		const actor = this.senderActor(sender);
+		return !!actor && this.actorCurrent(actor);
+	}
+
 	private senderActor(sender: RoleMessageSender): GuardActor | null {
 		const g = sender.guard;
 		if (!g) return null;
