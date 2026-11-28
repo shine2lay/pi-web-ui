@@ -10,7 +10,8 @@
  *  - in full: the owner's own turn, a reply that answers a question asked for the owner (forOwner), the
  *    app's 6 am report request, a morning brief, a role request the owner joined mid-turn, an FYI read
  *    with the owner's next message;
- *  - by the owner's switches (off by default): a finished queue task waking its main chat, a stall-check
+ *  - by the owner's switches (on by default since Shine 2026-11-28, "make it look less conspicious"):
+ *    a finished queue task waking its main chat, a stall-check
  *    poke, a scheduled wake-up.
  * Checks:
  *  1. Each quiet turn is ONE closed row (the #75 row plus what the turn sent: "→ replied to temper",
@@ -583,6 +584,18 @@ const SWITCH_TEXTS = ["QUEUE-WAKE-TEXT", "STALL-TEXT", "SCHEDULED-TEXT"];
 // =========================================================================================================
 const { context: deskCtx, page } = await openPage({ width: 1280, height: 900 });
 {
+	// Nothing stored: the three switches are on, so their three kinds are folded too (7 rows).
+	const byDefault = await waitFor(async () => {
+		const t = await listText(page);
+		return (await quietRows(page)).length >= 7 && SWITCH_TEXTS.every((s) => !t.includes(s)) ? t : null;
+	});
+	check("by default (nothing stored): queue wake-ups, stall pokes and scheduled wake-ups are folded", !!byDefault);
+	// The rest of 1-3 checks the role-message rows alone, with the switches off.
+	await setSwitches(page, false);
+	await waitFor(async () => {
+		const t = await listText(page);
+		return SWITCH_TEXTS.every((s) => t.includes(s)) ? t : null;
+	});
 	await waitFor(async () => (await quietRows(page)).length >= 4);
 	const rows = await quietRows(page);
 	const byId = Object.fromEntries(rows.map((r) => [r.id, r]));

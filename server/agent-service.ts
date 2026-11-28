@@ -14671,9 +14671,9 @@ export class ClientSession {
 			if (!r || r.row < 0) return false;
 			const s = this.stateStore.getSettings(this.clientId);
 			return quietUnder(r, {
-				queueWakes: s.quietQueueWakes === true,
-				stallPokes: s.quietStallPokes === true,
-				scheduledWakes: s.quietScheduledWakes === true,
+				queueWakes: s.quietQueueWakes !== false,
+				stallPokes: s.quietStallPokes !== false,
+				scheduledWakes: s.quietScheduledWakes !== false,
 			});
 		} catch {
 			return false;

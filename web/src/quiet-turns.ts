@@ -24,9 +24,10 @@ export function quietSwitchesOf(
 	s: { quietQueueWakes?: boolean; quietStallPokes?: boolean; quietScheduledWakes?: boolean } | null | undefined,
 ): QuietSwitches {
 	return {
-		queueWakes: s?.quietQueueWakes === true,
-		stallPokes: s?.quietStallPokes === true,
-		scheduledWakes: s?.quietScheduledWakes === true,
+		// On unless turned off, as the server stores them (client-state.ts).
+		queueWakes: s?.quietQueueWakes !== false,
+		stallPokes: s?.quietStallPokes !== false,
+		scheduledWakes: s?.quietScheduledWakes !== false,
 	};
 }
 
