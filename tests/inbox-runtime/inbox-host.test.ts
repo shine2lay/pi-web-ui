@@ -25,6 +25,8 @@ import { caseOf } from "./inbox-corpora.js";
 import { fixture as queueFixture, plan } from "./inbox-queue-fixture.js";
 import { makeMessageRoleTool } from "../../server/role-message-tool.js";
 import { makeInboxReleaseTool } from "../../server/inbox-helper-release-tool.js";
+import { configuredHelperAdmission } from "../../server/inbox-helper-policy.js";
+import { defaultSettings, parseRoleConfig } from "../../server/identity-config.js";
 import { installQueueHost, type QueueHostImpl } from "../../server/queue-host.js";
 import { roleMessageText } from "../../server/role-messages.js";
 
@@ -203,6 +205,15 @@ it("H1 claim and three binding entries precede launch; same role capped at three
 	expect(new Set(f.launched).size).toBe(3);
 	expect(f.host.live("beta")).toBe(3);
 	expect(f.ports.seal).toHaveBeenCalled();
+});
+it("canonical owner-configured four reaches real helper admission without a fifth slot", async () => {
+	const f = await hostFixture();
+	for (let n = 0; n < 4; n++) expect((await send(f.h.w, "alpha", A, "beta")).ok).toBe(true);
+	const role = { id: "beta", homeChat: B, role: parseRoleConfig({ inbox: { helpers: 4 } }, defaultSettings()) };
+	const admission = configuredHelperAdmission(role, true);
+	await Promise.all([f.host.admit(admission), f.host.admit(admission)]);
+	expect(f.host.live("beta")).toBe(4);
+	expect(f.h.runtime.audit("beta", "beta").filter((line) => line.op === "claim")).toHaveLength(4);
 });
 it("C-HSPAWN-2 idle HOME and one request writes no helper entries", async () => {
 	caseOf("helper", "C-HSPAWN-2");
