@@ -51,10 +51,14 @@ fi
 
 mode=enforce
 keep=false
+diagnostic_manifest=""
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--report) mode=report; shift ;;
 	--keep) keep=true; shift ;;
+	--diagnostic-inputs)
+		[ $# -ge 2 ] && [ -z "$diagnostic_manifest" ] || { echo "sealed: one diagnostic manifest required" >&2; exit 2; }
+		diagnostic_manifest="$2"; shift 2 ;;
 	--) shift; break ;;
 	*) break ;;
 	esac
@@ -81,6 +85,15 @@ real_home="${real_home:-$HOME}"
 real_sessions="$real_home/.pi/agent/sessions"
 live_ports="${PI_SEALED_LIVE_PORTS:-${PI_WEB_PORT:-8787}}"
 report_file="${PI_SEALED_REPORT_FILE:-}"
+
+# Deliberate exact-input intake; the normal live-data fence is never broadened.
+diagnostic_root=""
+if [ -n "$diagnostic_manifest" ]; then
+	[ "$mode" = enforce ] || { echo "sealed: diagnostic inputs require enforcing fence" >&2; exit 2; }
+	diagnostic_receipt="$(env -u NODE_OPTIONS node "$here/sealed-inputs.mjs" "$diagnostic_manifest" "$real_home" "$real_home/.local/state/pi-sealed-inputs")" || exit 2
+	printf '%s\n' "$diagnostic_receipt" >&2
+	diagnostic_root="$(env -u NODE_OPTIONS node -e 'console.log(JSON.parse(process.argv[1]).root)' "$diagnostic_receipt")" || exit 2
+fi
 
 # Where the temp root goes (docs/gate-tmpfs.md). On disk, a test that flushes its files waits on every
 # flush: the guard store's 15 flushed whole-file writes per send cost test (a) 70-76 s. So in memory,
@@ -119,6 +132,7 @@ sessions_before="$(ls -A "$real_sessions" 2>/dev/null)"
 
 # The environment: a short list survives, everything else (keys, tokens, PI_WEB_*) is dropped.
 envs=("${vitest_env[@]}")
+[ -z "$diagnostic_root" ] || envs+=("PI_SEALED_DIAGNOSTIC_INPUTS=$diagnostic_root")
 for v in PATH LANG LANGUAGE LC_ALL LC_CTYPE LC_MESSAGES TERM COLORTERM NO_COLOR FORCE_COLOR USER LOGNAME SHELL TZ CI PI_WEB_CHROME PI_QUEUE_PKG PI_IDENTITY_PKG; do
 	if [ -n "${!v+x}" ]; then envs+=("$v=${!v}"); fi
 done
