@@ -103,6 +103,32 @@ preflight. Its planted fault (nothing staged) shows the startup error reported, 
 the home refused. The first run of that fault found the open hanging with no answer; the page now
 gets a plain refusal naming the hold, and the server log gets one line with the machine code.
 
+## QA256 blind final, 2026-11-28: FAIL, and what the stall was
+
+QA's single blind final on 986819f5 + pi-openviking fcff71f held the install binding, wiring, the frozen
+A1 to A5 cases it could run and the live Docs application (95 archive lines for 95 runs, 2,495 edits in
+plan order, prefix bytes equal, 829 protected ids untouched, 1,459,743 to 72,290). It failed five rows.
+
+F1, a 27 s web-thread stall. Two causes were found by profiling the live main thread, neither in the
+lead-compaction modules:
+
+- Chronic load: `peerQueueTasks` parsed the whole home chat file for a waiting peer note on every
+  delivery step. Fixed in 255b6ea5 (the one incremental queue reader). Memory freed by full collections
+  on the main isolate fell from 335.6 GB to 22.4 GB per 20 minutes. The stall remained: MISS for F1.
+- The stall itself: the OpenViking add-on's `before_agent_start` resolved the caller once per listed
+  tool name, about nine walks of the chat's whole branch each, roughly 1,000 walks at every turn start
+  of a long lead home. Two profiles (10.8 s and 25.0 s) show 55% and 63% self time in
+  `SessionManager.getBranch` under that stack. Fixed in pi-openviking c4b2620: 10 walks, whatever the
+  tool count.
+
+F3, partial journal rows written with cursor 0: fixed in pi-openviking 5e1fb74.
+F2 and F4 are in the acceptance adapter: its fixture host has no sparse port, so `A5-protected-first`
+passes only because a sparse ticket throws, and seven cases have no driver. F5 needs a large-copy record
+on the installed build with health probed on the process doing the work. All three are still owed.
+
+An add-on-only fix does not reach the live app with `pi-web-deploy restart`: the add-on bundle is
+staged per web commit. It needs a web commit to deploy, which is why this note ships with c4b2620.
+
 ## Checks and rollout
 
 Preserve frozen Ops1154 A1–A6 assertions. The external actual-host adapter must fail unsupported
