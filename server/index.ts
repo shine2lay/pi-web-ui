@@ -24,6 +24,7 @@ import "./patch-remote-catalog.js";
 import "./patch-lazy-boundary-context.js";
 import "./patch-jiti-resolve-cache.js";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import type { ThinkingDispatchSession } from "./thinking-control-protocol.js";
 import { stat } from "node:fs/promises";
 import { createServer, type IncomingMessage } from "node:http";
 import { createConnection } from "node:net";
@@ -38,6 +39,13 @@ import { VERSION, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { sdkCopies, sdkOriginNote } from "./sdk-origin.js";
 import { PROTOCOL_VERSION } from "./protocol-version.js";
 import { AgentService, decisionsSessionsRoot, workspacePath, QuiesceRejectedError } from "./agent-service.js";
+import {
+	startLeadCompaction,
+	stopLeadCompaction,
+	leadCompactionDiagnostics,
+	ensureLeadRecoveryBeforeOpen,
+} from "./lead-compaction-integration.js";
+import { setNativeRecoveryPreflight } from "./lead-compaction-runtime.js";
 import { describeError, errorMessage, guardCalls, installProcessGuards } from "./crash-guard.js";
 import type { BusyConversation, NewChatOutcome } from "./agent-service.js";
 import type { ParticipantTarget } from "./participant-lifecycle.js";
@@ -447,7 +455,10 @@ app.get("/api/busy", (_req, res) => {
 		res.status(501).json({ error: `the ${ENGINE} engine does not report busy chats` });
 		return;
 	}
-	res.json({ busy: service.busyConversations() });
+	res.json({
+		busy: service.busyConversations(),
+		...(service instanceof AgentService ? { leadCompaction: leadCompactionDiagnostics() } : {}),
+	});
 });
 
 /** chat-slots (Ops #266): open chats per project, counts only (no titles, no chat text): all of them, the ones
@@ -1098,7 +1109,7 @@ export interface TerminalManagerLike {
 	runCommand(id: string, command: CommandDef, cols: number, rows: number, fallbackCwd: string): void;
 }
 
-export interface DispatchSession {
+export interface DispatchSession extends ThinkingDispatchSession {
 	cwd: string;
 	/** id: optimistic-send - the window's id for this send, answered with one prompt_ack. */
 	/** opts.cause (telegram-coo): who started the turn; the browser's messages say "browser" so a role's
@@ -1227,12 +1238,7 @@ export interface DispatchSession {
 	/** 全局默认模型（pi 引擎专有；DSH 无此概念，实现缺失时 dispatch 侧 `?.` 忽略）。 */
 	setDefaultModel?(modelId: string): Promise<void>;
 	setModelAllChats?(modelId: string, scope?: unknown): Promise<void>;
-	setThinkingAllChats?(from: unknown, to: unknown, dryRun?: unknown): Promise<unknown>;
-	setThinkingScopeChats?(level: string, scope?: unknown): Promise<void>;
 	clearDefaultModel?(): void;
-	setDefaultThinking?(level: string): void;
-	clearDefaultThinking?(): void;
-	setThinking(level: string): void;
 	/** fast-mode and effort-level-button: the chat's Fast and level buttons (pi chats only; DSH has none). */
 	setFastMode?(mode: unknown, conversationId: unknown): void;
 	effortLevel?(msg: import("./effort-level-protocol.js").EffortLevelClientMessage): Promise<void>;
@@ -3301,6 +3307,9 @@ wss.on("connection", (ws, req) => {
 			case "clear_default_thinking":
 				cs.clearDefaultThinking?.();
 				break;
+			case "lead_thinking_control":
+				cs.leadThinkingControl?.(msg);
+				break;
 			case "set_thinking":
 				cs.setThinking(msg.level);
 				break;
@@ -4379,6 +4388,7 @@ service.onOAuthLogin = (provider) =>
 		if (reason) console.log(`[subs-limits] after OAuth sign-in to ${provider}: ${reason}`);
 	});
 
+if (service instanceof AgentService) setNativeRecoveryPreflight(ensureLeadRecoveryBeforeOpen);
 httpServer.listen(PORT, HOST, () => {
 	// session-index: History and Recent chats are ready for the windows that reconnect.
 	service.warmSessionIndex?.();
@@ -4399,6 +4409,8 @@ httpServer.listen(PORT, HOST, () => {
 				service.startRolesConfigHistory?.();
 				// chat-slots: then the sweep that closes blank chats no window had open for 10 minutes.
 				service.startBlankChatSweep?.();
+				if (!shuttingDown && service instanceof AgentService)
+					await startLeadCompaction().catch(() => console.error("[lead-compaction] E_LEAD_STARTUP"));
 				// usage-accounting: then design B's pass, every 30 s, and its figures on the Roles page.
 				if (!shuttingDown) startUsageMeter();
 			})(),
@@ -4609,6 +4621,7 @@ async function shutdown(signal: "SIGINT" | "SIGTERM" = "SIGINT"): Promise<void> 
 		mcpHotReload.dispose();
 		mcpBridge.dispose();
 		await globalLspPool.shutdownAll();
+		await stopLeadCompaction();
 		await Promise.all([service.disposeAll(), modulesStopped]);
 		if (usageStopped) await Promise.race([usageStopped, new Promise((done) => setTimeout(done, 3000).unref())]);
 		// Don't let dead browsers hold the exit open: half-open WebSocket /

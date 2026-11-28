@@ -43,11 +43,13 @@ import {
 	SessionManager,
 	trackNativeManager,
 	withNativeOpen,
+	NativeRecoveryHeldError,
 	reloadNativeResources,
 	noteNativeInput,
 	withNativeLifecycle,
 } from "./lead-compaction-runtime.js";
 import type { LeadHostPorts } from "./lead-compaction-host.js";
+import { leadSettled, leadOpened, leadIdle } from "./lead-compaction-events.js";
 import type { Conversation } from "./conversation-state.js";
 export type { Conversation } from "./conversation-state.js";
 import { resolveCanonicalLeadHome } from "./lead-compaction-homes.js";
@@ -182,10 +184,8 @@ import { attachUsageLedger, recordUsageLedgerEntry } from "./usage-accounting-le
 import { carryOverToNewChat, freshChatModel, isWorkerConversation } from "./new-chat-model.js";
 import {
 	chatModelChoice,
-	chatThinkingChoice,
 	effectiveScopedChoice,
 	latestChatModelChoice,
-	latestThinkingChangeAt,
 	inModelChangeLane,
 	normalizeBulkScope,
 	parseThinkingLevel,
@@ -196,6 +196,8 @@ import {
 import { moveThinkingInMemory, moveThinkingInSettingsFile } from "./thinking-level-settings.js";
 import { defaultThinking, prepareLaunch, profileChoices, QueueLaunchRefused } from "./queue-profile.js";
 import { effortLevelDeps, handleEffortLevelMessage } from "./effort-level.js";
+import * as leadThinkingSettings from "./lead-thinking.js";
+import { restoreThinkingChoice, setStandardThinking } from "./chat-thinking-choice.js";
 import type { ThinkingAllChatsResult, UiTaskLaunch } from "./protocol.js";
 import {
 	checkAll as checkAllUpdates,
@@ -6093,6 +6095,8 @@ export class ClientSession {
 				}
 			}
 
+			// Proven before SDK initialization, never inferred from an empty/blank reopened chat.
+			const thinkingUninitialized = sessionManager.getEntries().length === 0;
 			const created = await createAgentSessionFromServices({
 				services,
 				sessionManager,
@@ -6303,6 +6307,7 @@ export class ClientSession {
 			});
 			// 桥接工具归属锚点：SDK 会话对象在本 runtime 生命周期内稳定，过户只搬对话
 			// 不改它（见 ClientSession.findConversationHome）。
+			if (thinkingUninitialized) leadThinkingSettings.rememberLeadThinkingInitialization(created.session);
 			bridgeAnchor.session = created.session;
 			installSpecialistRawGuard(created.session);
 			this.sessionPluginMeta.set(created.session, { ownerId, cwd: effectiveCwd });
@@ -7906,6 +7911,7 @@ export class ClientSession {
 			console.warn(`[thinking-all-chats] ${conv.id}: level kept, ${(err as Error).message}`);
 		}
 		await this.restoreChatModelChoice(conv);
+		leadThinkingSettings.initializeLeadThinking(conv.session);
 	}
 
 	/** Poll extension widgets so TUI-only overlays (e.g. rpiv-todo) stay live.
@@ -8814,13 +8820,12 @@ export class ClientSession {
 					conv.pendingCompaction = null;
 					void this.executePendingCompaction(conv, pending);
 				}
-				// done-any-chat：这一刻 session.isStreaming 才变回 false（agent_end 时还在收尾：
-				// 排队的追问、自动压缩都算这一轮）。以前没人在这时推列表，「在跑」要等 agent_end
-				// 之后 800ms 那次刷新碰运气（收尾慢就还显示在跑），而且只推给订阅方。
-				// 同步 v0.96.1：上游自己加了这个 case，这行并进来；两个同名 case 时后一个永远不跑。
+				// done-any-chat: settled (not agent_end) includes queued follow-ups and compaction.
+				// Publish immediately to all windows, rather than waiting for the 800ms refresh.
 				ClientSession.emitConversationsToAll();
 				// telegram-coo: the run is over: a role's home chat hands its reply to the plugins that listen.
 				this.settleTurnRecord(conv);
+				leadSettled(conv.session.sessionId);
 				break;
 			}
 			case "entry_appended": {
@@ -14206,12 +14211,12 @@ export class ClientSession {
 		void this.listCommands();
 	}
 
-	/** Switch the ACTIVE conversation without interrupting any other chat. */
 	/** switch-loading：切换回执。成功回执必须在 flushSnapshot() **之后**发 —— 客户端收到它
 	 *  就撤掉「正在打开…」，那时新对话的内容必须已经在路上（flushSnapshot 同步 emit，
 	 *  同一条 socket 保序，所以「先快照后回执」在这里就是调用顺序）。 */
 	private emitSwitchDone(target: SwitchTarget): void {
 		this.emit({ type: "switch_done", target });
+		leadOpened(this.activeSessionId());
 	}
 
 	private emitSwitchFailed(target: SwitchTarget, text: string, textEn: string): void {
@@ -15829,9 +15834,18 @@ export class ClientSession {
 	}
 
 	private async switchSessionNow(path: string, validate?: (sm: SessionManager) => void): Promise<void> {
-		return withNativeOpen(path.startsWith("durable://") ? path : resolve(path), () =>
-			ClientSession.prototype.switchSessionOwned.call(this, path, validate),
-		);
+		try {
+			return await withNativeOpen(path.startsWith("durable://") ? path : resolve(path), () =>
+				ClientSession.prototype.switchSessionOwned.call(this, path, validate),
+			);
+		} catch (err) {
+			// A held lead home must end the page's loading state and say why, not hang (found by the
+			// installed-wiring test's planted fault). The hold itself stays: nothing opens around it.
+			if (!(err instanceof NativeRecoveryHeldError)) throw err;
+			console.error(`[lead-compaction] home open held: ${err.code}`);
+			const text = `This lead chat is held while its context recovery is repaired (${err.code}). Nothing was lost; Ops can restore it.`;
+			this.emitSwitchFailed({ kind: "session", path }, text, text);
+		}
 	}
 
 	private async switchSessionOwned(path: string, validate?: (sm: SessionManager) => void): Promise<void> {
@@ -17670,24 +17684,7 @@ export class ClientSession {
 	/** At every open: a chat older than the latest applicable thinking move goes to its
 	 * `to`. A chat born later, or set again after the move, keeps its level. */
 	private async restoreChatThinkingChoice(conv: Conversation): Promise<boolean> {
-		return inModelChangeLane(conv, async () => {
-			const isWorker = isWorkerConversation(conv);
-			const press =
-				this.stateStore.getEffectiveChatsThinking?.(isWorker) ??
-				effectiveScopedChoice(
-					this.stateStore.getAllChatsThinking("all"),
-					this.stateStore.getAllChatsThinking(isWorker ? "workers" : "leads"),
-				);
-			const level = chatThinkingChoice(
-				press,
-				this.chatCreatedAt(conv),
-				conv.session.thinkingLevel,
-				latestThinkingChangeAt(conv.session.sessionManager.getBranch()),
-			);
-			if (!level) return false;
-			conv.session.setThinkingLevel(level, { persist: false });
-			return conv.session.thinkingLevel === level;
-		});
+		return restoreThinkingChoice(conv, this.stateStore, this.chatCreatedAt(conv));
 	}
 
 	/** Bulk-switch thinking/effort level across chats in `scope` ('all' | 'leads' | 'workers').
@@ -17883,15 +17880,19 @@ export class ClientSession {
 			throw new Error(`Failed to switch model (${modelId}); still on ${curId} — check the model ID and provider key`);
 	}
 
+	/** Isolated lead effort control: no model, shared settings or transcript mutation. */
+	leadThinkingControl(msg: leadThinkingSettings.LeadThinkingRequest): void {
+		this.emit(leadThinkingSettings.leadThinkingControl(msg));
+	}
+
+	refreshThinkingSession(session: AgentSession): void {
+		for (const conv of this.convs.values()) if (conv.session === session) this.refreshChatViewers(conv);
+	}
+
 	/** Set the thinking level for future turns. */
 	setThinking(level: string): void {
 		try {
-			const thinkingLevel = level as Parameters<AgentSession["setThinkingLevel"]>[0];
-			this.session.setThinkingLevel(thinkingLevel, { persist: true });
-			const cur = this.session.model;
-			if (cur) {
-				this.session.settingsManager.setModelThinkingLevel(cur.provider, cur.id, thinkingLevel);
-			}
+			setStandardThinking(this.session, level);
 		} catch (err) {
 			this.emit({
 				type: "notice",
@@ -18867,7 +18868,6 @@ export class AgentService {
 	/** index.ts: a run recorded changes (the Roles page follows them). */
 	onRolesConfigChanged: (() => void) | null = null;
 
-	/** chat-slots (Ops #266): stops the blank-chat sweep (disposeAll). */
 	private stopBlankChatSweep: (() => void) | null = null;
 
 	/** chat-slots: index.ts starts it after the restart's carry-on. Every minute, closes the blank chats no
@@ -18880,6 +18880,7 @@ export class AgentService {
 			if (this.quiesced) return;
 			try {
 				ClientSession.sweepBlankChats(sweep);
+				leadIdle();
 			} catch (err) {
 				console.error(`[chat-slots] the blank-chat sweep failed: ${(err as Error).message}`);
 			}
@@ -19545,7 +19546,17 @@ export class AgentService {
 		});
 		ClientSession.admitQuestionAnswer = questions.admitOwnerAnswer;
 		ClientSession.observeUnboundOwnerAnswer = questions.observeUnboundOwnerAnswer;
+		leadThinkingSettings.configureLeadThinking({
+			file: join(this.stateStore.dataDir, "lead-thinking.json"),
+			homes: () => identityRegistry().identities,
+			session: (file) => this.queueSessionFor(file),
+			changed: (session) => {
+				for (const client of this.clients.values()) client.refreshThinkingSession(session);
+			},
+		});
 		this.uninstallQueueHost = installQueueHost({
+			leadThinking: leadThinkingSettings.leadThinking,
+			applyLeadThinking: leadThinkingSettings.applyLeadThinking,
 			validateRawToolInvocation,
 			commitQuestion: questions.commits.commitQuestion,
 			consumeQuestionCommit: questions.commits.consumeQuestionCommit,
