@@ -37,15 +37,19 @@ export class InboxHomeHost {
 		try {
 			await this.ports.guard.start();
 			await this.start();
-			changed();
 		} catch (error) {
 			console.error("HOME inbox recovery unavailable", error);
+		} finally {
+			changed();
 		}
 	}
 	async start(): Promise<void> {
+		this.ready = false;
+		if (this.ports.guard.state.status !== "ready")
+			throw new Error("E_RPI_UNKNOWN: approval guard unavailable; requests retained; guard recovery required");
 		await this.refresh();
 		await this.runtime.recover();
-		this.ready = true;
+		this.ready = this.ports.guard.state.status === "ready";
 	}
 	constructor(
 		readonly ports: InboxRuntimePorts,
@@ -86,7 +90,7 @@ export class InboxHomeHost {
 		);
 	}
 	async orderWaiting(records: readonly RoleMessageRecord[]): Promise<readonly RoleMessageRecord[]> {
-		if (!this.ready) return records;
+		if (!this.ready || this.ports.guard.state.status !== "ready") return records;
 		await this.refresh();
 		await this.runtime.recover(false);
 		const result = [...records];
@@ -145,7 +149,7 @@ export class InboxHomeHost {
 		session?: AgentSession,
 		message?: AgentMessage,
 	): Promise<void> {
-		if (!this.ready) return;
+		if (!this.ready || this.ports.guard.state.status !== "ready") return;
 		const role = this.role(file);
 		if (!role) return;
 		await this.refresh();
@@ -248,6 +252,12 @@ export class InboxHomeHost {
 	): Promise<RoleMessageGuardSendResult | undefined> {
 		const role = this.role(sender.file);
 		if (!role || role !== sender.role || input.kind !== "reply" || typeof input.replyTo !== "string") return undefined;
+		if (this.ports.guard.state.status !== "ready")
+			return {
+				ok: false,
+				error:
+					"Inbox reply held: E_RPI_UNKNOWN (approval guard unavailable; requests retained; guard recovery required)",
+			};
 		if (!this.ready) return { ok: false, error: "Inbox reply held: E_RPI_UNKNOWN (recovery not ready)" };
 		await this.landings.get(sender.file);
 		const original = this.ports.messages.byId(input.replyTo);
