@@ -62,6 +62,9 @@ export type Status = UiTaskQueueTask["status"] | "removed";
 /** 重放用的任务（带 removed；发出去之前滤掉）。 */
 export interface Task extends Omit<UiTaskQueueTask, "status"> {
 	status: Status;
+	lastInterruption?: string;
+	pendingContinuation?: string;
+	wait?: UiTaskQueueTask["wait"] & { interruption?: string };
 	launchPrepared?: boolean;
 	/** queue-paused: since when it has been paused (by itself or its queue), for the clock shift on release. */
 	heldFrom?: number;

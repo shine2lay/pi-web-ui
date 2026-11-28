@@ -1,4 +1,5 @@
 import { deepFreeze } from "./deep-freeze.js";
+import { applyContinuationOp } from "./task-queue-interruption.js";
 import { piQueueReaders } from "./pi-queue-readers.js";
 import { requesterOf } from "./queue-requester.js";
 import { checkPatch, normProfile, normLaunch, patchProfile } from "./queue-profile.js";
@@ -163,6 +164,7 @@ export function apply(s: State, raw: unknown): void {
 	}
 	const task = s.tasks.find((t) => t.id === op.id);
 	if (!task || !OPEN.has(task.status)) return;
+	if (applyContinuationOp(s, task, op)) return;
 	switch (op.op) {
 		case "update": {
 			task.plan = planOf(op.plan);
@@ -226,6 +228,7 @@ export function apply(s: State, raw: unknown): void {
 			return;
 		case "requeue":
 			if ((!task.lane || task.chat) && !(!task.lane && task.touches !== undefined && task.status === "working")) return;
+			task.pendingContinuation = undefined;
 			task.status = "ready";
 			task.lane = undefined;
 			task.question = undefined;
@@ -254,6 +257,8 @@ export function apply(s: State, raw: unknown): void {
 				task.problem = undefined;
 				task.launch = normLaunch(op.launch);
 			}
+			task.pendingContinuation =
+				task.wait?.interruption ?? (task.status === "working" ? task.pendingContinuation : undefined);
 			task.status = "working";
 			task.question = undefined;
 			task.choices = undefined;
@@ -273,6 +278,7 @@ export function apply(s: State, raw: unknown): void {
 			const question = str(op.question, NOTE_MAX);
 			if (task.status !== "stuck" || task.question !== question || task.stuckAt === undefined)
 				task.stuckAt = num(op.ts);
+			task.pendingContinuation = undefined;
 			task.status = "stuck";
 			task.question = question;
 			const choices = normChoices(op.choices);
@@ -298,6 +304,7 @@ export function apply(s: State, raw: unknown): void {
 			if (!task.lane && cur && cur !== task) return;
 			const n = typeof op.n === "number" && Number.isFinite(op.n) ? Math.round(op.n) : 0;
 			if (task.status === "ready" || n < 1 || num(op.ts) <= 0) return;
+			task.pendingContinuation = undefined;
 			task.status = "asking";
 			task.question = str(op.question, NOTE_MAX);
 			task.detail = undefined;
@@ -324,6 +331,7 @@ export function apply(s: State, raw: unknown): void {
 				since,
 				until: numOr(op.until, since + DEFAULT_GIVE_UP_MS),
 			};
+			task.pendingContinuation = undefined;
 			task.status = "waiting";
 			task.question = undefined;
 			task.choices = undefined;
@@ -361,6 +369,7 @@ export function apply(s: State, raw: unknown): void {
 				start: Math.min(numOr(op.start, since), since),
 				tries: Math.max(0, Math.round(numOr(op.tries, 0))),
 			};
+			task.pendingContinuation = undefined;
 			task.status = "blocked";
 			task.question = undefined;
 			task.choices = undefined;
@@ -440,6 +449,7 @@ export function apply(s: State, raw: unknown): void {
 			if (op.failed) task.wait.failed = cap(String(op.failed), NOTE_MAX);
 			return;
 		case "done": {
+			task.pendingContinuation = undefined;
 			task.status = "done";
 			task.question = undefined;
 			task.choices = undefined;
@@ -458,6 +468,7 @@ export function apply(s: State, raw: unknown): void {
 			return;
 		}
 		case "drop":
+			task.pendingContinuation = undefined;
 			task.status = "dropped";
 			task.question = undefined;
 			task.choices = undefined;
@@ -471,6 +482,7 @@ export function apply(s: State, raw: unknown): void {
 			endHold(task);
 			return;
 		case "remove":
+			task.pendingContinuation = undefined;
 			task.status = "removed";
 			task.block = undefined;
 			endHold(task);

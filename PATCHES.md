@@ -29,6 +29,12 @@ Fork of [`xing-shuyin/pi-web-ui`](https://github.com/xing-shuyin/pi-web-ui) (MIT
 - `server/lead-thinking.ts` owns resolution and validated public-state application. Native `setThinkingLevel({persist:false})` still appends history, so the isolated control deliberately does not use it. The queue host shares the resolver with pi-queue's next-turn routing; `scripts/lead-thinking-control.mjs` returns metadata-only receipts without starting a model turn.
 - New-session initialization is recorded only before SDK creation can expose a picker; existing blank chats are never assumed unchosen. Unsupported levels refuse rather than clamp. Tests: `tests/unit/lead-thinking.test.ts` and pi-queue `tests/model-lead-hook.test.ts`. Undo: disable the persisted default with the control, or revert this patch and deploy the prior web/add-on pair; preserve the external choice file and all history.
 
+## interrupted-task-continuation: mirror durable automatic recovery
+
+- `local` (Ops #1172). Shine: interrupted task runs resume automatically; explicit pauses and substantive decisions stay protected. The add-on owns recovery and scheduling; the web cold reader mirrors its typed interruption records without creating a second writer or owner answer.
+- Hypothesis and checks: pi-queue `docs/hypotheses/2026-11-27-ops-1172-auto-continuation.md`, `tests/auto-continuation.test.ts`; web `tests/unit/task-queue-interruption.test.ts` compares canonical and cold-reader replay.
+- Installation: bundle the paired pi-queue source with this web commit through `pi-web-deploy`; Ops lead installs only after QA #262 finishes its live-build-bound check. Undo: disable the paired runtime recovery hooks while retaining both readers for the new durable records, then deploy that compatible bundle. Do not roll back to readers that cannot understand saved interruption/admission records; never edit queue journals.
+
 ## delivery-proof-focus: canonical proof and explicit current project
 
 - `local` (Ops #1167; Product linked-four-sections brief, Architecture project-delivery-hierarchy contract). Reuses native project acceptance; no nested delivery entity, live focus write or migration.
