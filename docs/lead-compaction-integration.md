@@ -122,9 +122,19 @@ lead-compaction modules:
   tool count.
 
 F3, partial journal rows written with cursor 0: fixed in pi-openviking 5e1fb74.
-F2 and F4 are in the acceptance adapter: its fixture host has no sparse port, so `A5-protected-first`
-passes only because a sparse ticket throws, and seven cases have no driver. F5 needs a large-copy record
-on the installed build with health probed on the process doing the work. All three are still owed.
+F2 and F4 were in the acceptance adapter: its fixture host had no sparse port, so `A5-protected-first`
+passed only because a sparse ticket threw, and seven cases had no driver. Under Architecture ruling 4i
+(`openviking-contract/v2/4i-acceptance-under-sparse.md`) the sparse port is wired in the fixture host only,
+`A5-floor` models a real floor (about 240K of explicitly protected entries, no eligible run, no effects),
+and `A5-protected-first` is retired for `A5-protected-first-v2`, which reads state, protected entries, raw
+prefix, archive-before-omit and owned appends from effects. The seven missing drivers hold a real tool
+call, retry backoff, continuation and queued input, race an open against a cold commit, and terminate the
+executor worker after partial content and after a durable receipt. `tests/unit/lead-compaction-homes.test.ts`
+covers the canonical-home resolver. Frozen suite: 46 of 47, the remaining case being A6 itself.
+
+F5 needs a large-copy record on the installed build with health probed on the process doing the work.
+Its harness (`installed-large.mjs` beside the receipts) runs a second instance of the installed build over
+private copies, archiving to a local store through `OPENVIKING_URL`. Still owed at this commit.
 
 An add-on-only fix does not reach the live app with `pi-web-deploy restart`: the add-on bundle is
 staged per web commit. It needs a web commit to deploy, which is why this note ships with c4b2620.
