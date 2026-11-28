@@ -151,6 +151,25 @@ its own code. The ready step keeps its strict leaf check, and the host applies o
 idle with an exact fence, as before. Hit or miss is recorded in the add-on's hypothesis file once a busy
 lead home has been observed live.
 
+## Owner-found 2026-11-28: the omissions did not reach the model
+
+Every token figure above this section is a chars/4 ESTIMATE of the SDK's projection. None is what the
+provider received. Shine saw the Ops lead home at over 600K after its recovery had been reported done.
+
+- Cause A: the context add-on (billion-context-pi) rebuilds the outgoing messages in its `context` hook
+  from the SDK's raw context entries and did not apply `context_edit`. A sparse application therefore
+  changed the projection, the estimate and QA's projection check, and nothing at the provider: the Ops
+  home sent 1,165 messages where the projection has 607, at 710K real tokens. Fixed in billion-context-pi
+  0813ded (the view applies the newest edit per target, as the SDK's `projectContextEntry`).
+- Cause B, open: the trigger and all reported sizes use the estimate; the host passes no real usage to
+  the executor. Estimate against provider usage: 224K against 710K (Ops), 60K against 153K
+  (Architecture), 28K against 98K (QA). A home therefore triggers far above 200K real tokens.
+- What it means for the evidence: the Docs and COO applications are archived and edited correctly on
+  disk, but their effect at the provider was unproven until this fix; the installed large-copy run loads
+  no add-ons and measures no provider payload, so it could not see this. A row that reads real usage and
+  the live message count before and after an application on a live home is now part of the final check.
+- The morning's manual recovery used a native compaction and was real: 947K to 197K provider tokens.
+
 ## Checks and rollout
 
 Preserve frozen Ops1154 A1–A6 assertions. The external actual-host adapter must fail unsupported
