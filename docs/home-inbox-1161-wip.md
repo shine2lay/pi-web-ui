@@ -1,24 +1,39 @@
-# HOME reply regression: WIP only, not restored
+# HOME reply repair: temporary native baseline, not recovered inbox
 
-Ops1161;1126 owns installation and original-sender restoration receipts. Do not land or deploy this WIP. No live store writes were made.
+Ops1161. Shine approved Option A (Build temporary restoration); original recovery remains unproved. Latest scope authorizes normal landing and immediate coordinated deployment after gates. Installation and real reply receipts are separate from isolated checks.
 
-## Checked partial correction
-`server/inbox-home-host.ts` now keeps HOME unavailable when guard startup degrades, avoids new claims through the unavailable HOME path, and explains that requests remain retained pending guard recovery. It does not bypass the guard, recover gen50, restore replies, change the BUSY single-claim rule, or remove retention pins.
+## Explicit operating-mode change
 
-`tests/unit/inbox-home-unavailable.test.ts`: failing-first supported guard-off startup created1 phantom claim; after correction PASS with0 claims/effect intents, original retained, explicit unavailable reason and changed callback once.
+Installed HOME selects `temporary_native_baseline` before startup recovery, claims, effects, priority selection or retry continuations. Registered tools retain their raw argument, identity, QA and peer checks, then use existing guard/native admission. No inbox effect catches an unknown result and retries natively. Helpers and advanced approval/grant controls remain unavailable.
 
-`tests/unit/inbox-role-tool-continuity.test.ts`:2 PASS using actual registered tool and native stores on a healthy isolated guard: task-worker request -> HOME reply -> original worker exactly once, repeated reply uses existing result, unknown/unowned originals refuse. These tests do not prove degraded live recovery.
+The owner gives up the new inbox priority/crash/replay guarantees. Existing native depth, hourly limits/exemptions, routing and pause rules remain. Replies must belong to the current HOME actor and an existing original. Missing depth/unknown causality refuses; original reply depth cannot reset through a fresh turn. Previously delivered unanswered wrappers verify the original native words and target rather than treating the wrapper as a new chain root.
 
-Checked with sealed Vitest selections (10 workers) and complete sealed `npm run typecheck` (PASS). Full wt/landing gates not run; no landing/deployment success claimed.
+## Data and uncertainty retained
 
-## Restoration blocker
-Architecture ruling: `E_UNPROVEN_MAINTENANCE_SCOPE` and `E_UNPROVEN_ADMISSION_SEPARATION`. Missing complete pre-attempt requests/grants/uses/replay tombstones and authoritative cutoff. The prepared post-image, beforeLegacyDigest, accepted message projection and native dropped metadata cannot prove those negatives. Backup inventory NOTFOUND is final under current scope; no guessed predicate, same-body commit, empty generation, refund, resend, native bypass or reset.
+Read-only canonical ledger pins remain attached to retention independently of disabled execution; absent/torn ledger fails pruning closed. Old request/reply rows and every observed ledger reference remain protected. Any original with a historical inbox effect intent remains query-only, including ambiguous outcomes. Native admission never settles, edits or acknowledges the old journal or ledger.
 
-`tests/unit/inbox-prepared-maintenance.test.ts` is the preserved failing interrupted-real-producer acceptance. It remains failing at real guard restart because safe reply restoration has not been implemented. Do not weaken its success assertions to manufacture green gates.
+Generation50 remains held. Architecture findings remain `E_UNPROVEN_MAINTENANCE_SCOPE` and `E_UNPROVEN_ADMISSION_SEPARATION`: missing complete predecessor requests/grants/uses/replay tombstones and authoritative cutoff. Backup inventory NOTFOUND is not permission to invent history. Historical failing priority-recovery assertions remain unchanged inside an explicitly expected-failure test, never a restored-inbox success claim.
 
-## Preservation and ownership
-Detailed bounded receipts: `/home/shinelay/ops-checks/priority-inbox-1161/hypothesis.md` and `/home/shinelay/ops-checks/priority-inbox-1161/scope-checkpoint.md`.
+## Current native admission proof
 
-The separate diagnostic importer draft (`scripts/sealed-inputs.mjs`, `scripts/sealed.sh`, `tests/unit/sealed-inputs.test.ts`) passed6 isolated intake cases; no real inputs were admitted. It is not a shipped capability or recovery authority; remaining hardening is recorded in the scope checkpoint.
+Admission checks the canonical actor and current writer-lock identity, byte-exact continuity with the native writer's last source image, unchanged ledger cutoff, and known causal depth. Native source drift, writer change, clock reversal or persistence uncertainty holds.
 
-Ops lead owns recovery plan via Architecture rm-ebe8aadb: assess retention-preserving source rollback of new HOME integration versus owner-authorized reconstruction, with exact guarantees and authority trade-offs. No implementation of that undecided plan. Independent OpenViking recovery/worker activation must not wait for this historical reply recovery.
+For capped roles, pre-cutover rolling accounting is not assumed zero. They remain held until the current writer has observed a complete existing one-hour policy window while preserving capped-role last-hour rows. Policy-exempt roles remain exempt. A restart begins a new conservative window; this is a disclosed temporary-baseline limitation, not an hourly-limit increase. Elapsed time alone does not qualify admission: writer/source/ledger/actor predicates still apply.
+
+Native persistence uses file and directory flushes and exact readback. A save failure returns unknown/refusal, does not kick delivery or acknowledge a reply, and fences further admission. Unconfirmed records cannot be delivered by a later queued tick. Retrying a known accepted original refuses duplicates.
+
+## Checks and historical evidence
+
+- `tests/unit/inbox-native-baseline.test.ts`: real producer crash -> degraded native host -> old/new and worker-origin replies; held old effect; identity/causality/control refusals; drift and planted save failure.
+- `tests/unit/inbox-native-policy.test.ts`: depth/hourly/exempt rules, original unanswered wrapper, racing reply uniqueness, fresh source reader and canonical pruning pins.
+- `tests/unit/inbox-prepared-maintenance.test.ts`: preserved historical priority-recovery success assertions, explicitly expected to fail; NOT native-baseline or restoration proof.
+- `tests/unit/inbox-home-unavailable.test.ts`: pre-native honest-status failing-first correction (one phantom claim before fix, zero after).
+- `tests/unit/inbox-role-tool-continuity.test.ts`: healthy isolated registered-tool ownership and worker destination checks.
+
+Prior WIP commits c0010fd1 and5c1aafd7 preserve investigation;3d37eb60 preserves an unused diagnostic importer draft. That importer was not activated and is removed from the shipped source delta; ordinary sealed behavior stays unchanged. No real diagnostic inputs were copied or admitted.
+
+Detailed investigation and deployment receipts live under `/home/shinelay/ops-checks/priority-inbox-1161/`. Do not describe source tests, expected historical failures, or a green deploy canary as a real delivered reply. Obtain a native result from the original sending HOME without proxying/forwarding on its behalf.
+
+## Undo
+
+Use a current-source revert of this baseline change through the normal deployment tool, retaining source, ledger and pins. This returns replies to honest unavailable status; it does not repair gen50. Never deploy the older retention-unaware bundle, reset the guard or delete original requests.

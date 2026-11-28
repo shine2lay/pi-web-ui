@@ -9,7 +9,9 @@ import { setup } from "../inbox-runtime/inbox-world.js";
 
 useGuardWorld();
 
-it("HOME old and new requests remain answerable after a real producer's interrupted delivery publication", async () => {
+// Owner chose temporary native baseline, not historical priority recovery. Keep the original
+// success assertion intact as an explicitly expected failure; it is never restoration proof.
+it.fails("historical priority recovery remains unproved after interrupted delivery publication", async () => {
 	const h = await setup();
 	// External crash harness only: the producer, guard transaction and transport stay real.
 	const store = (

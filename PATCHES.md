@@ -10,6 +10,12 @@ Fork of [`xing-shuyin/pi-web-ui`](https://github.com/xing-shuyin/pi-web-ui) (MIT
 
 上游节奏很快（一天两三个版本），不必追每个 tag：按需（想要某个修复/功能时）或每周同步一次即可。
 
+## home-native-baseline: restore eligible replies without settling held inbox effects
+
+- `local` (Ops #1161, owner-approved temporary restoration). Withdraw new HOME execution before claims/effects; retain canonical ledger pins, source records and held guard history. Registered tools use the current native route with actor/causality/ownership, current accounting and persistence-result checks. No old effect is retried or acknowledged.
+- Native capped roles conservatively wait one existing policy window after cutover; policy exemptions remain. Priority/crash/replay inbox guarantees are explicitly withdrawn, not claimed recovered. Details and safe undo: `docs/home-inbox-1161-wip.md`.
+- Checks: `tests/unit/inbox-native-baseline.test.ts`, `tests/unit/inbox-native-policy.test.ts`; historical priority recovery remains explicitly unproved in `tests/unit/inbox-prepared-maintenance.test.ts`.
+
 ## lead-compaction-join: schedule native lead catch-up with honest protected floors
 
 - `local` (Ops #1159, integration of H/E/T under Ops1154 / Architecture611). Joins the existing native admission singleton to the off-thread executor and scalar scheduler. Startup, settled, home-open and existing idle cadence share one orchestration path; paired OpenViking removes the replaced synchronous v2 turn-end hook.

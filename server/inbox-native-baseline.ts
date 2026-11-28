@@ -16,19 +16,29 @@ const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(valu
 /** Read-only pin authority survives disabled execution. Missing/torn history fails pruning closed. */
 export function nativeBaselinePins(ledgerFile: string): ReadonlySet<string> {
 	if (!existsSync(ledgerFile)) throw new Error("E_RPI_UNKNOWN: ledger unavailable for retention");
-	return new Set(new InboxLedger(ledgerFile).read().map((line) => line.key).filter((key) => key.startsWith("rm:")).map((key) => key.slice(3)));
+	return new Set(
+		new InboxLedger(ledgerFile)
+			.read()
+			.map((line) => line.key)
+			.filter((key) => key.startsWith("rm:"))
+			.map((key) => key.slice(3)),
+	);
 }
 
 export class NativeInboxBaseline {
 	private cutoff: { digest: string; at: number; writer: string } | undefined;
-	constructor(private readonly ports: InboxRuntimePorts, private readonly homes: () => readonly { id: string; homeChat?: string | null }[]) {}
+	constructor(
+		private readonly ports: InboxRuntimePorts,
+		private readonly homes: () => readonly { id: string; homeChat?: string | null }[],
+	) {}
 
 	start(): void {
 		if (this.cutoff) return;
 		nativeBaselinePins(this.ports.ledgerFile);
 		readHomeMessages(this.ports.roleMessagesFile); // unknown source cannot authorize the cutover
 		const writer = this.ports.guard.nativeWriterToken();
-		if (!writer || !this.ports.messages.nativeSourceCurrent()) throw new Error("Native baseline writer/source unavailable");
+		if (!writer || !this.ports.messages.nativeSourceCurrent())
+			throw new Error("Native baseline writer/source unavailable");
 		this.cutoff = { digest: hash(new InboxLedger(this.ports.ledgerFile).read()), at: this.ports.now(), writer };
 	}
 
@@ -38,7 +48,8 @@ export class NativeInboxBaseline {
 			if (!this.cutoff) return "Temporary native baseline unavailable: cutover not ready";
 			if (this.ports.guard.nativeWriterToken() !== this.cutoff.writer || !this.ports.messages.nativeSourceCurrent())
 				return "Temporary native baseline held: writer/source continuity unavailable";
-			if (!this.ports.guard.nativeActorCurrent(sender)) return "Temporary native baseline held: current actor unavailable";
+			if (!this.ports.guard.nativeActorCurrent(sender))
+				return "Temporary native baseline held: current actor unavailable";
 			const lines = new InboxLedger(this.ports.ledgerFile).read();
 			if (!existsSync(this.ports.ledgerFile) || hash(lines) !== this.cutoff.digest)
 				return "Temporary native baseline held: inbox ledger changed after cutover";

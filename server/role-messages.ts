@@ -629,15 +629,20 @@ export function reportHeadings(text: string): { headings: boolean; missing: stri
 	return { headings: missing.length === 0, missing };
 }
 
-/** The role message id a user message's text starts with (any text: verify it with the store). */
-export function roleMessageIdOf(text: string): string | undefined {
+/** HOME's display-only unanswered prefix is not part of the original native message hash. */
+function roleMessageEvidenceText(text: string): string {
 	const retry =
 		/^\[Unanswered from attempt [1-9][0-9]* — reply with message_role kind "reply", replyTo "(rm-[0-9a-f]{8})"\]\n/.exec(
 			text,
 		);
-	if (retry) return HEADER_RE.exec(text.slice(retry[0].length))?.[1] === retry[1] ? retry[1] : undefined;
+	return retry && HEADER_RE.exec(text.slice(retry[0].length))?.[1] === retry[1] ? text.slice(retry[0].length) : text;
+}
+
+/** The role message id a user message's text starts with (any text: verify it with the store). */
+export function roleMessageIdOf(text: string): string | undefined {
 	return (
-		HEADER_RE.exec(text)?.[1] ?? /^Peer note from task #[^\n]+\n[^\n]+\n\[Peer note (pn-[0-9a-f]{16})\]/.exec(text)?.[1]
+		HEADER_RE.exec(roleMessageEvidenceText(text))?.[1] ??
+		/^Peer note from task #[^\n]+\n[^\n]+\n\[Peer note (pn-[0-9a-f]{16})\]/.exec(text)?.[1]
 	);
 }
 
@@ -880,8 +885,14 @@ export class RoleMessages {
 	/** Exact last writer image, not an inference from timestamps or message IDs. */
 	nativeSourceCurrent(): boolean {
 		try {
-			return !this.persistenceUncertain && this.sourceSnapshot !== undefined && this.persistence.read(this.file) === this.sourceSnapshot;
-		} catch { return false; }
+			return (
+				!this.persistenceUncertain &&
+				this.sourceSnapshot !== undefined &&
+				this.persistence.read(this.file) === this.sourceSnapshot
+			);
+		} catch {
+			return false;
+		}
 	}
 
 	/** Installed release-mode fence; runs synchronously at the native effect boundary. */
@@ -1179,7 +1190,7 @@ export class RoleMessages {
 		const id = roleMessageIdOf(text);
 		const r = id && sessionFile ? this.chainFact(id) : undefined;
 		if (!r?.hash || !r.target || !samePath(r.target, sessionFile!)) return 0;
-		return sha1(text) === r.hash ? r.chain : 0;
+		return sha1(roleMessageEvidenceText(text)) === r.hash ? r.chain : 0;
 	}
 
 	/** The record a user message in this chat is, when the store confirms it (same chat, same text). */
@@ -1188,7 +1199,7 @@ export class RoleMessages {
 		if (!id || !sessionFile) return undefined;
 		const r = this.byId(id);
 		if (!r?.hash || !r.target || !samePath(r.target, sessionFile)) return undefined;
-		return sha1(text) === r.hash ? r : undefined;
+		return sha1(roleMessageEvidenceText(text)) === r.hash ? r : undefined;
 	}
 
 	/** The page's card for a user message, when it is a role message the store confirms. */
@@ -1681,12 +1692,13 @@ export class RoleMessages {
 	/** message_role: check and store a message (the sender is the server's, never the model's). The native
 	 *  selected free-chain rule that the approval ladder replaces; kept for an unavailable guard. */
 	send(sender: RoleMessageSender, input: RoleMessageSendInput): RoleMessageSendResult {
-		if (this.persistenceUncertain) return { ok: false, error: "Not sent: native persistence is uncertain; recovery required" };
+		if (this.persistenceUncertain)
+			return { ok: false, error: "Not sent: native persistence is uncertain; recovery required" };
 		const admission = this.nativeAdmission?.(sender, input);
 		if (admission) return { ok: false, error: admission };
 		const prepared = this.prepare(sender, input);
 		if (!prepared.ok) return prepared;
-		const originalDepth = prepared.draft.replyTo ? this.byId(prepared.draft.replyTo)?.chain ?? 0 : 0;
+		const originalDepth = prepared.draft.replyTo ? (this.byId(prepared.draft.replyTo)?.chain ?? 0) : 0;
 		const chain = Math.max(sender.handling, originalDepth) + 1;
 		if (chain > this.policy.depth.unapprovedThrough) {
 			return {
@@ -1749,10 +1761,7 @@ export class RoleMessages {
 	/** role-message-ladder: store an admitted record and start its delivery. Idempotent by id: a record already
 	 *  here is confirmed, never stored twice. A preset target (a reply to the asking session) gets its delivery
 	 *  check fields here, so the receiving chat can prove it. */
-	admit(
-		input: RoleMessageRecord,
-		schedule: RoleMessageSchedule = inSchedulingContext,
-	): RoleMessageSendResult {
+	admit(input: RoleMessageRecord, schedule: RoleMessageSchedule = inSchedulingContext): RoleMessageSendResult {
 		if (this.persistenceUncertain || this.unconfirmedAdmissions.has(input.id))
 			return { ok: false, error: "Native admission unknown: persistence not confirmed; no resend" };
 		const existing = this.byId(input.id);
@@ -1786,7 +1795,8 @@ export class RoleMessages {
 			if (original.state === "delivered") original.state = "replied";
 		}
 		this.unconfirmedAdmissions.add(record.id);
-		if (!this.save(schedule)) return { ok: false, error: "Native admission unknown: persistence failed; no delivery acknowledged" };
+		if (!this.save(schedule))
+			return { ok: false, error: "Native admission unknown: persistence failed; no delivery acknowledged" };
 		this.unconfirmedAdmissions.delete(record.id);
 		this.log(
 			`${record.id} ${record.from.role} (${record.from.chat}) -> ${record.to.role} · ${record.kind}${record.replyTo ? ` to ${record.replyTo}` : ""}, chain ${record.chain}${record.forOwner ? ", for the owner" : ""}${record.guard ? `, approval ${record.guard.phase}` : ""}`,
@@ -1809,7 +1819,7 @@ export class RoleMessages {
 		if (!id) return { kind: "none" };
 		const r = this.chainFact(id);
 		if (!r?.hash) return { kind: "unknown", reason: "missing" };
-		if (sha1(text) !== r.hash) return { kind: "unknown", reason: "contradictory" };
+		if (sha1(roleMessageEvidenceText(text)) !== r.hash) return { kind: "unknown", reason: "contradictory" };
 		return { kind: "record", record: r, exactTarget: !!sessionFile && !!r.target && samePath(r.target, sessionFile) };
 	}
 

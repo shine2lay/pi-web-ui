@@ -1,5 +1,10 @@
 import { join } from "node:path";
-import { INSTALLED_HOME_INBOX_MODE, NativeInboxBaseline, nativeBaselinePins, type HomeInboxMode } from "./inbox-native-baseline.js";
+import {
+	INSTALLED_HOME_INBOX_MODE,
+	NativeInboxBaseline,
+	nativeBaselinePins,
+	type HomeInboxMode,
+} from "./inbox-native-baseline.js";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { inheritInboxRoot, nativeInboxRoot, type NativeRoot } from "./inbox-native-dispatch.js";
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
@@ -63,7 +68,8 @@ export class InboxHomeHost {
 		readonly mode: HomeInboxMode = "priority",
 	) {
 		this.baseline = new NativeInboxBaseline(ports, homes);
-		if (mode === "temporary_native_baseline") ports.messages.registerNativeAdmission((sender, input) => this.baseline.refusal(sender, input));
+		if (mode === "temporary_native_baseline")
+			ports.messages.registerNativeAdmission((sender, input) => this.baseline.refusal(sender, input));
 		this.runtime = new InboxRuntime({
 			...ports,
 			senderTask: (file) => {
