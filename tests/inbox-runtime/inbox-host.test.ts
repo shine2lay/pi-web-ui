@@ -406,6 +406,15 @@ it("native message tool uses bound helper coordinator, not ordinary send or appr
 		f.h.w.rm.rows(Number.POSITIVE_INFINITY).filter((row) => row.kind === "reply" && row.replyTo === f.h.id),
 	).toHaveLength(1);
 });
+it("unregistered helper with an ordinary identity tail refuses before ordinary authority", async () => {
+	const f = await hostFixture();
+	const [helper] = await f.host.admit({ role: "beta", homeChat: B, homeWorking: true, k: 3 });
+	const branch = [
+		...f.ports.entries!(helper.sessionId),
+		{ type: "custom", customType: "identity", data: { v: 1, id: "beta", via: "queue" } },
+	];
+	expect(() => f.host.inboxHelperIdentity("unregistered", branch)).toThrow("E_RPI_HELPER_ENTRY");
+});
 it("changed canonical HOME fences the helper without rebinding its original journal entry", async () => {
 	const f = await hostFixture();
 	const [helper] = await f.host.admit({ role: "beta", homeChat: B, homeWorking: true, k: 3 });

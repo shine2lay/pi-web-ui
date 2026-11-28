@@ -443,7 +443,7 @@ import { rememberWorkerTask, roleMessageTagFacts } from "./role-message-tag-fact
 import { admitRoleMailAtResume, noteAtRoleMailBoundary } from "./role-mail-boundary.js";
 import { InboxHomeHost, configureInboxHome, initializeInboxHome, installHomeInboxBoundary } from "./inbox-home-host.js";
 import { roleMessageDeliveryHow } from "./role-message-delivery-how.js";
-import { installedInboxHelpers } from "./inbox-helper-queue-facade.js";
+import { installedInboxHelpers, verifiedInboxHelperIdentity } from "./inbox-helper-queue-facade.js";
 import { makeInboxReleaseTool } from "./inbox-helper-release-tool.js";
 import { roleMessageText } from "./role-messages.js";
 import {
@@ -5292,7 +5292,7 @@ export class ClientSession {
 				if (!conv) return undefined;
 				const manager = conv.session.sessionManager;
 				const helpers = installedInboxHelpers();
-				const binding = helpers?.inboxHelperIdentity?.(manager.getSessionId(), manager.getBranch());
+				const binding = verifiedInboxHelperIdentity(manager.getSessionId(), manager.getBranch());
 				if (!binding) return undefined;
 				const source = roleMessageService?.byId(binding.msgId);
 				if (!source || !sender.guard || !helpers?.inboxHelperReply) throw new Error("E_RPI_UNKNOWN");
@@ -9277,7 +9277,7 @@ export class ClientSession {
 		if (identities.length === 0) return undefined;
 		try {
 			const manager = conv.session.sessionManager;
-			const helper = installedInboxHelpers()?.inboxHelperIdentity?.(manager.getSessionId(), manager.getBranch());
+			const helper = verifiedInboxHelperIdentity(manager.getSessionId(), manager.getBranch());
 			if (helper) return uiChatIdentity(helper.role, identities);
 		} catch { return undefined; } // Stale helper authority never falls back to cached/plain role.
 		let onBranch = conv.identityCache?.onBranch;

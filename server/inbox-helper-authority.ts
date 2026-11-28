@@ -1,5 +1,6 @@
 import { join, isAbsolute } from "node:path";
 import { pathToFileURL } from "node:url";
+import { configureInboxHelperReader } from "./inbox-helper-branch.js";
 import type { InboxHelperBinding, InboxHelperSeal, InboxToolDecision } from "./inbox-helper-host.js";
 
 /** Transport shapes only. Parsing, schema validation and policy stay in their canonical owners. */
@@ -16,7 +17,7 @@ interface InvocationKey {
 type RawResult = { status: "valid"; args: unknown } | { status: "invalid" | "unavailable" };
 export type HelperRawInvocationCallback = (sessionId: string, toolCallId: string, toolName: string) => RawResult;
 type Validation = { result: "allow"; args: unknown } | { result: "refuse"; code: string };
-interface CanonicalEntryModule {
+export interface CanonicalEntryModule {
 	readInboxHelperEntry(
 		entries: Iterable<EntryLike>,
 	):
@@ -54,6 +55,7 @@ export async function loadHelperAuthority(identityRoot: string, ports: HelperAut
 		validHelperSeal(value: unknown): value is InboxHelperSeal;
 	};
 	if (typeof decision.validHelperSeal !== "function") throw new Error("E_RPI_HELPER_ENTRY");
+	configureInboxHelperReader(entry.readInboxHelperEntry);
 	return {
 		readEntry: entry.readInboxHelperEntry,
 		validSeal: decision.validHelperSeal,

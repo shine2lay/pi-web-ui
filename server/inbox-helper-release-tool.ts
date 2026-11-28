@@ -1,6 +1,6 @@
 import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { installedInboxHelpers } from "./inbox-helper-queue-facade.js";
+import { installedInboxHelpers, verifiedInboxHelperIdentity } from "./inbox-helper-queue-facade.js";
 
 /** Bound-helper-only native effect. Ordinary chats never acquire this authority. */
 export function makeInboxReleaseTool(): ToolDefinition {
@@ -26,7 +26,7 @@ export function makeInboxReleaseTool(): ToolDefinition {
 		execute: async (_id, params, _signal, _update, ctx) => {
 			const host = installedInboxHelpers();
 			const id = ctx.sessionManager.getSessionId();
-			if (!host?.inboxHelperIdentity?.(id, ctx.sessionManager.getBranch()) || !host.inboxRelease)
+			if (!verifiedInboxHelperIdentity(id, ctx.sessionManager.getBranch()) || !host?.inboxRelease)
 				throw new Error("E_RPI_HELPER_ENTRY");
 			await host.inboxRelease(id, params.need, params.note);
 			return {

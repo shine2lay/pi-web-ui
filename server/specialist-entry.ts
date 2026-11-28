@@ -64,7 +64,11 @@ export function identityOfEntry(entry: IdentityEntryLike): EntryIdentity | undef
 	if (entry.type !== "custom" || entry.customType !== IDENTITY_ENTRY_TYPE) return undefined;
 	// A single entry cannot prove helper branch order or a live host lease. Never downgrade
 	// it to ordinary department authority; full-context callers use pi-identity's shared reader.
-	if (entry.data && typeof entry.data === "object" && "via" in entry.data && entry.data.via === "inbox-helper")
+	if (
+		entry.data &&
+		typeof entry.data === "object" &&
+		(("via" in entry.data && entry.data.via === "inbox-helper") || Object.hasOwn(entry.data, "inbox"))
+	)
 		return "unusable";
 	if (!isIdentityData(entry.data)) {
 		// Malformed specialist provenance must clear a plain identity, not silently reuse it.

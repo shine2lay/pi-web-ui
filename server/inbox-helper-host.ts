@@ -10,6 +10,7 @@ import type { loadHelperAuthority } from "./inbox-helper-authority.js";
 import { startTaskChat } from "./task-chat-start.js";
 import { inboxDigest } from "./inbox-home-reader.js";
 import { samePath } from "./identities.js";
+import { readInboxHelperBranch } from "./inbox-helper-branch.js";
 import type { InboxClass, InboxNeed, InboxOutcome, InboxPriority } from "./shared/inbox-wire.js";
 import type { TaskStartHooks } from "./task-chat-start.js";
 import type { RoleMessageSender, RoleMessageSendInput } from "./role-messages.js";
@@ -139,9 +140,11 @@ export class InboxHelperHost {
 		sessionId: string,
 		entries: Iterable<{ type: string; customType?: string; data?: unknown }>,
 	): InboxHelperBinding | undefined {
-		if (!this.sessions.has(sessionId)) return undefined;
+		const branch = [...entries];
+		const parsed = this.ports.authority?.readEntry(branch) ?? readInboxHelperBranch(branch);
+		if (parsed.result === "absent" && !this.sessions.has(sessionId)) return undefined;
+		if (!this.sessions.has(sessionId) || parsed.result !== "valid") throw error("E_RPI_HELPER_ENTRY");
 		const binding = this.inboxHelperBinding(sessionId)!;
-		const parsed = this.ports.authority?.readEntry(entries);
 		if (
 			parsed?.result !== "valid" ||
 			parsed.entry.id !== binding.role ||
