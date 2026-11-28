@@ -27,6 +27,8 @@ export function claimInboxHelper(
 	runtime: InboxRuntime,
 	key: string,
 	holder: { kind: "helper"; role: string; session: string },
+	/** Trusted reader admission recheck at the canonical claim write; never model input. */
+	eligible?: () => boolean,
 ): Promise<InboxClaimResult> {
 	return runtime.coordinate(key, async (context) => {
 		const item = context.item();
@@ -41,6 +43,7 @@ export function claimInboxHelper(
 			return { code: "E_RPI_HOME_ONLY" };
 		}
 		if (!inboxClaimable(item)) return { code: item.lifecycle.state === "claimed" ? "E_RPI_CLAIMED" : "E_RPI_NOT_OPEN" };
+		if (eligible && !eligible()) return { skipped: true };
 		const epochs = context.lines().flatMap((line) => (line.op === "claim" ? [line.epoch] : []));
 		const fence = { leaseId: randomUUID(), epoch: Math.max(0, ...epochs) + 1 };
 		context.append({ op: "claim", holder, ...fence });

@@ -4,6 +4,11 @@ import { requesterOf } from "./queue-requester.js";
 import { samePath } from "./identities.js";
 import { inboxDigest } from "./inbox-home-reader.js";
 import type { HelperTicketAcceptancePorts } from "./inbox-helper-tickets.js";
+import type { UiTaskProfile } from "./protocol.js";
+
+export interface HelperHomeQueueTransport extends HelperTicketAcceptancePorts {
+	readLaunchProfile(): Promise<UiTaskProfile | undefined>;
+}
 
 export interface HelperHomeQueueHost {
 	/** Current authoritative role HOME; not a saved binding or task argument. */
@@ -18,7 +23,7 @@ export function helperHomeQueueTransport(
 	role: string,
 	homeSession: string,
 	host: HelperHomeQueueHost,
-): HelperTicketAcceptancePorts {
+): HelperHomeQueueTransport {
 	const snapshot = async () => {
 		const current = host.home(role);
 		if (!current || !samePath(current, homeSession)) throw unknown();
@@ -41,6 +46,12 @@ export function helperHomeQueueTransport(
 		return { entries, all };
 	};
 	return {
+		async readLaunchProfile() {
+			const { entries } = await snapshot();
+			const queueId = entries[0]?.id;
+			if (typeof queueId !== "string") throw unknown();
+			return taskQueueFromEntries(entries, true, undefined, undefined, queueId).profile;
+		},
 		async find(opKey) {
 			const { all } = await snapshot();
 			const matches = all.tasks.flatMap((task) =>

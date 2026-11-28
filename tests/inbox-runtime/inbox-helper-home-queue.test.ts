@@ -31,6 +31,24 @@ function world() {
 		dispatches: () => dispatches,
 	};
 }
+it("helper launch profile rereads the same qualified canonical HOME journal", async () => {
+	const w = world();
+	expect(await w.transport.readLaunchProfile()).toBeUndefined();
+	w.f.home.append("queue", {
+		v: 1,
+		op: "profile",
+		queueId: w.f.home.id,
+		model: "anthropic/claude-opus-5-5",
+		thinking: "low",
+		ts: 4,
+	});
+	expect(await w.transport.readLaunchProfile()).toMatchObject({ model: "anthropic/claude-opus-5-5", thinking: "low" });
+	w.f.home.append("queue", { v: 1, op: "profile", queueId: w.f.home.id, thinking: "high", ts: 5 });
+	expect(await w.transport.readLaunchProfile()).toMatchObject({ thinking: "high" });
+	w.moveHome();
+	await expect(w.transport.readLaunchProfile()).rejects.toThrow("E_RPI_UNKNOWN");
+	expect(w.dispatches()).toBe(0);
+});
 it("qualified actual HOME journal returns removed/dropped helper cards without display filtering", async () => {
 	const w = world();
 	expect(await w.transport.find(w.intent.opKey)).toBeUndefined();

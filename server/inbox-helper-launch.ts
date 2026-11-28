@@ -35,6 +35,12 @@ export class InboxHelperLauncher {
 		this.allocated.set(sessionFile, { manager, role, defaults });
 		return { sessionId: manager.getSessionId(), sessionFile };
 	}
+	abandon(sessionId: string, sessionFile: string): void {
+		const allocation = this.allocated.get(sessionFile);
+		if (!allocation) return;
+		if (allocation.manager.getSessionId() !== sessionId) throw new Error("E_RPI_HELPER_ENTRY");
+		this.allocated.delete(sessionFile); // No journal/history mutation.
+	}
 	append(sessionFile: string, customType: string, data: unknown): void {
 		const allocated = this.allocated.get(sessionFile);
 		if (!allocated) throw new Error("E_RPI_HELPER_ENTRY");

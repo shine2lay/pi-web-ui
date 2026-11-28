@@ -3,7 +3,7 @@
  * queue owns HOME acceptance. Bootstrap supplies actual dependency ports.
  */
 import { randomUUID } from "node:crypto";
-import type { InboxClaim, InboxRuntime, InboxTaskIntent, InboxTaskResult } from "./inbox-runtime.js";
+import type { InboxClaim, InboxClaimResult, InboxRuntime, InboxTaskIntent, InboxTaskResult } from "./inbox-runtime.js";
 import { claimInboxHelper, inboxEffectId, inboxEffectKey, taskInboxHelper } from "./inbox-helper-coordinator.js";
 import { InboxHelperTickets, type HelperTicketAcceptancePorts } from "./inbox-helper-tickets.js";
 import type { loadHelperAuthority } from "./inbox-helper-authority.js";
@@ -48,11 +48,17 @@ export interface InboxHelperLaunch extends InboxHelperBinding {
 export type InboxToolDecision = { allowed: true } | { allowed: false; code: string };
 export interface InboxHelperHostPorts {
 	runtime: InboxRuntime;
+	/** Canonical worker-default resolution before allocation/claim; false leaves the item untouched. */
+	prepare(role: string): Promise<boolean>;
+	/** Canonical current owner config, not a launch-time cached capacity. */
+	capacity(role: string): 3 | 4;
 	/** Actual canonical HOME journal/admission and native command lane; missing refuses. */
 	taskTransport?: HelperTicketAcceptancePorts | ((role: string) => HelperTicketAcceptancePorts | undefined);
 	/** Current canonical role HOME, reread for every binding/acceptance fence. */
 	home(role: string): string | undefined;
 	allocate(role: string): { sessionId: string; sessionFile: string };
+	/** Drop only the unlaunched SDK staging handle; never delete a session journal. */
+	abandon(sessionId: string, sessionFile: string): void;
 	/** Hashes/sealed names come from existing identity canonical primitives. */
 	seal(role: string): Promise<InboxHelperSeal>;
 	/** Production supplies the one pi-identity resolver, including schema/narrowing. */
@@ -263,17 +269,40 @@ export class InboxHelperHost {
 		);
 		if (!admission.homeWorking && candidates.length < 2) return [];
 		const launched: InboxHelperLaunch[] = [];
+		const available = () => {
+			const currentHome = this.ports.home(admission.role);
+			if (!currentHome || !samePath(currentHome, admission.homeChat)) return false;
+			const current = this.ports.capacity(admission.role);
+			if (current !== 3 && current !== 4) throw error("E_RPI_SCHEMA");
+			return this.live(admission.role) < Math.min(admission.k, current);
+		};
 		for (const item of candidates) {
-			if (this.live(admission.role) >= admission.k) break;
+			if (!available()) break;
+			if (!(await this.ports.prepare(admission.role))) break;
 			const seal = await this.ports.seal(admission.role);
+			if (!available()) break;
 			const allocated = this.ports.allocate(admission.role);
 			if (this.sessions.has(allocated.sessionId)) throw error("E_RPI_HELPER_ENTRY");
-			const claim = await claimInboxHelper(this.ports.runtime, item.key, {
-				kind: "helper",
-				role: admission.role,
-				session: allocated.sessionFile,
-			});
-			if (!("leaseId" in claim)) continue;
+			let claim: InboxClaimResult;
+			try {
+				claim = await claimInboxHelper(
+					this.ports.runtime,
+					item.key,
+					{
+						kind: "helper",
+						role: admission.role,
+						session: allocated.sessionFile,
+					},
+					available,
+				);
+			} catch (failure) {
+				this.ports.abandon(allocated.sessionId, allocated.sessionFile);
+				throw failure;
+			}
+			if (!("leaseId" in claim)) {
+				this.ports.abandon(allocated.sessionId, allocated.sessionFile);
+				continue;
+			}
 			const launch: InboxHelperLaunch = {
 				...allocated,
 				role: admission.role,
@@ -352,6 +381,8 @@ export class InboxHelperHost {
 				});
 				record.ended = true;
 				await this.cleanup(record);
+			} finally {
+				this.ports.abandon(allocated.sessionId, allocated.sessionFile);
 			}
 		}
 		return launched;

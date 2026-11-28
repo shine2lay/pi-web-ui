@@ -67,6 +67,9 @@ async function hostFixture(queue?: import("../../server/inbox-runtime.js").Inbox
 	};
 	const ports: InboxHelperHostPorts = {
 		runtime: h.runtime,
+		prepare: async () => true,
+		capacity: () => 3,
+		abandon: () => {},
 		home: (role) => (role === "beta" ? (queue?.homeSession ?? B) : undefined),
 		allocate: () => {
 			const id = `helper-${++serial}`;
@@ -211,9 +214,42 @@ it("canonical owner-configured four reaches real helper admission without a fift
 	for (let n = 0; n < 4; n++) expect((await send(f.h.w, "alpha", A, "beta")).ok).toBe(true);
 	const role = { id: "beta", homeChat: B, role: parseRoleConfig({ inbox: { helpers: 4 } }, defaultSettings()) };
 	const admission = configuredHelperAdmission(role, true);
+	f.ports.capacity = () => configuredHelperAdmission(role, true).k;
 	await Promise.all([f.host.admit(admission), f.host.admit(admission)]);
 	expect(f.host.live("beta")).toBe(4);
 	expect(f.h.runtime.audit("beta", "beta").filter((line) => line.op === "claim")).toHaveLength(4);
+});
+it.each(["preparation", "claim"])("owner lowering capacity during %s creates no fourth helper", async (point) => {
+	const f = await hostFixture();
+	for (let n = 0; n < 4; n++) expect((await send(f.h.w, "alpha", A, "beta")).ok).toBe(true);
+	let capacity: 3 | 4 = 4,
+		preparations = 0;
+	Object.assign(f.ports, { capacity: () => capacity });
+	f.ports.prepare = async () => {
+		if (++preparations === 4 && point === "preparation") capacity = 3;
+		return true;
+	};
+	const allocate = f.ports.allocate;
+	f.ports.allocate = (role) => {
+		const result = allocate(role);
+		if (preparations === 4 && point === "claim")
+			queueMicrotask(() => {
+				capacity = 3;
+			});
+		return result;
+	};
+	await f.host.admit({ role: "beta", homeChat: B, homeWorking: true, k: 4 });
+	expect(f.host.live("beta")).toBe(3);
+	expect(f.h.runtime.audit("beta", "beta").filter((line) => line.op === "claim")).toHaveLength(3);
+});
+it("deferred worker defaults leave the original unclaimed and create no chat", async () => {
+	const f = await hostFixture();
+	f.ports.prepare = async () => false;
+	const allocate = vi.spyOn(f.ports, "allocate");
+	expect(await f.host.admit({ role: "beta", homeChat: B, homeWorking: true, k: 3 })).toEqual([]);
+	expect(allocate).not.toHaveBeenCalled();
+	expect(f.h.runtime.audit("beta", "beta")).toHaveLength(0);
+	expect(f.h.w.rm.byId(f.h.id)?.replyId).toBeUndefined();
 });
 it("C-HSPAWN-2 idle HOME and one request writes no helper entries", async () => {
 	caseOf("helper", "C-HSPAWN-2");

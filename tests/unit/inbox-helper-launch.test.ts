@@ -103,3 +103,20 @@ it.each(["early", "late"])("launch keeps SDK identity/seal and reports %s turn c
 	);
 	expect(starts).toBe(1);
 });
+it("abandon drops an unlaunched staging handle idempotently", () => {
+	const cwd = mkdtempSync(join(tmpdir(), "helper-abandon-"));
+	roots.push(cwd);
+	const launcher = new InboxHelperLauncher({
+		worker: () => ({ cwd }),
+		item: () => {
+			throw new Error("must not read an item");
+		},
+		client: async () => {
+			throw new Error("must not create a runtime");
+		},
+	});
+	const allocation = launcher.allocate("beta");
+	launcher.abandon(allocation.sessionId, allocation.sessionFile);
+	launcher.abandon(allocation.sessionId, allocation.sessionFile);
+	expect(() => launcher.append(allocation.sessionFile, "identity", {})).toThrow("E_RPI_HELPER_ENTRY");
+});
