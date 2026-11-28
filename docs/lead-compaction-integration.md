@@ -161,7 +161,12 @@ provider received. Shine saw the Ops lead home at over 600K after its recovery h
   changed the projection, the estimate and QA's projection check, and nothing at the provider: the Ops
   home sent 1,165 messages where the projection has 607, at 710K real tokens. Fixed in billion-context-pi
   0813ded (the view applies the newest edit per target, as the SDK's `projectContextEntry`).
-- Cause B, open: the trigger and all reported sizes use the estimate; the host passes no real usage to
+- Cause A measured live on the Ops home: 1,239 messages and 752,110 provider tokens on the last turn
+  before the fix, 715 messages and 415,108 on the first turn after.
+- Cause B fixed in pi-openviking a6a4a2a: with no current host usage the executor anchors on the newest assistant
+  turn's usage plus an estimate of what followed, and refuses that reading once a compaction, context
+  edit or sparse marker follows it. `measurementSource` then reads `native-usage`. What it replaced:
+- Cause B as found: the trigger and all reported sizes use the estimate; the host passes no real usage to
   the executor. Estimate against provider usage: 224K against 710K (Ops), 60K against 153K
   (Architecture), 28K against 98K (QA). A home therefore triggers far above 200K real tokens.
 - What it means for the evidence: the Docs and COO applications are archived and edited correctly on
