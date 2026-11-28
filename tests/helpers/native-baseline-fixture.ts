@@ -79,6 +79,8 @@ export async function baselineFixture(crashOnReply = false) {
 		journalBytes,
 		ledgerBytes,
 		invoke,
+		// An hour passes. Once required before a capped role could send (the hold Shine dropped on
+		// 2026-11-28); the remaining callers only use it to age the fixture's rows out of the hourly count.
 		completeAccounting: () => setNow(clock() + 3_600_000),
 		answer: (id: string) =>
 			invoke("beta", B, { kind: "reply", to: "alpha", replyTo: id, text: "Synthetic baseline answer" }),

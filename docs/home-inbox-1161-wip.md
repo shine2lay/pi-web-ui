@@ -18,7 +18,7 @@ Generation50 remains held. Architecture findings remain `E_UNPROVEN_MAINTENANCE_
 
 Admission checks the canonical actor and current writer-lock identity, byte-exact continuity with the native writer's last source image, unchanged ledger cutoff, and known causal depth. Native source drift, writer change, clock reversal or persistence uncertainty holds.
 
-For capped roles, pre-cutover rolling accounting is not assumed zero. They remain held until the current writer has observed a complete existing one-hour policy window while preserving capped-role last-hour rows. Policy-exempt roles remain exempt. A restart begins a new conservative window; this is a disclosed temporary-baseline limitation, not an hourly-limit increase. Elapsed time alone does not qualify admission: writer/source/ledger/actor predicates still apply.
+Dropped on 2026-11-28 (Shine, decision `ask:toolu_01QtbfUHXnfuT2RJcLLB1h7c`: "lets just drop it altogether"): the one-hour hold on capped roles after every restart. It refused every lead-to-lead message for an hour after each install, and five installs in one day kept handoffs blocked. Capped roles now send at once after a restart; the 40-an-hour limit is unchanged and counts the saved rows of the last hour, so a send that crashed before its row was saved can go uncounted. Policy-exempt roles remain exempt. Elapsed time alone never did qualify admission: writer/source/ledger/actor predicates still apply.
 
 Native persistence uses file and directory flushes and exact readback. A save failure returns unknown/refusal, does not kick delivery or acknowledge a reply, and fences further admission. Unconfirmed records cannot be delivered by a later queued tick. Retrying a known accepted original refuses duplicates.
 

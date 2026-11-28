@@ -9,8 +9,7 @@ useGuardWorld();
 it("temporary native baseline delivers eligible old/new replies once without repairing the old guard or ledger", async () => {
 	const h = await baselineFixture();
 	expect(INSTALLED_HOME_INBOX_MODE).toBe("temporary_native_baseline");
-	await expect(h.answer(h.id)).rejects.toThrow(/accounting window/);
-	h.completeAccounting();
+	// Admitted straight after the cutover: the one-hour hold is gone (Shine 2026-11-28).
 	await h.answer(h.id);
 	await expect(h.answer(h.id)).rejects.toThrow();
 	await h.invoke("alpha", A, { kind: "request", to: "beta", text: "Synthetic new request" });

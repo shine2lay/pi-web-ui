@@ -5,12 +5,10 @@ import { samePath } from "./identities.js";
 import { InboxLedger } from "./inbox-ledger.js";
 import { readHomeMessages } from "./inbox-home-reader.js";
 import type { InboxRuntimePorts } from "./inbox-runtime.js";
-import { roleMessagesHourlyExempt } from "./role-message-limits.js";
 import type { RoleMessageSender, RoleMessageSendInput } from "./role-messages.js";
 
 export type HomeInboxMode = "priority" | "temporary_native_baseline";
 export const INSTALLED_HOME_INBOX_MODE: HomeInboxMode = "temporary_native_baseline";
-const HOUR_MS = 60 * 60 * 1000;
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
 /** Read-only pin authority survives disabled execution. Missing/torn history fails pruning closed. */
@@ -73,11 +71,10 @@ export class NativeInboxBaseline {
 				if (lines.some((line) => line.key === `rm:${original.id}` && line.op === "effect_intent"))
 					return "Temporary native baseline held: historical inbox effect remains query-only";
 			}
-			// Native retention keeps every capped-role last-hour row. Until this writer has observed a
-			// whole policy window, missing pre-cutover accounting is NOT assumed to be zero.
-			const elapsed = this.ports.now() - this.cutoff.at;
-			if (elapsed < 0 || (!roleMessagesHourlyExempt(sender.role) && elapsed < HOUR_MS))
-				return "Temporary native baseline held: rolling accounting window not yet complete";
+			// No hold after a restart (Shine 2026-11-28, ask:toolu_01QtbfUHXnfuT2RJcLLB1h7c: "lets just drop
+			// it altogether"): every restart refused all capped roles for an hour. The 40-an-hour limit itself
+			// is unchanged and counts the saved rows of the last hour (RoleMessages.hourlyCount).
+			if (this.ports.now() - this.cutoff.at < 0) return "Temporary native baseline held: clock moved before cutover";
 			return undefined;
 		} catch {
 			return "Temporary native baseline held: canonical cutover evidence unavailable";

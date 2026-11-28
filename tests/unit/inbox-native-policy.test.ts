@@ -37,6 +37,19 @@ it("current 12-depth and 40-hour native limits remain enforced", async () => {
 		/40/,
 	);
 });
+// Shine 2026-11-28 (ask:toolu_01QtbfUHXnfuT2RJcLLB1h7c), on the one-hour refusal after every restart:
+// "lets just drop it altogether". Five installs in one day kept lead-to-lead messages refused all day.
+it("a capped role sends right after a restart, and its saved rows still count toward 40 an hour", async () => {
+	const h = await baselineFixture();
+	// No completeAccounting(): the service has only just started.
+	await h.invoke("alpha", A, { kind: "request", to: "beta", text: "Synthetic first send after restart" });
+	expect(h.w.rm.hourlyCount("alpha")).toBeGreaterThan(0);
+	while (h.w.rm.hourlyCount("alpha") < 40)
+		await h.invoke("alpha", A, { kind: "request", to: "beta", text: "Synthetic hourly charge" });
+	await expect(h.invoke("alpha", A, { kind: "request", to: "beta", text: "Synthetic hourly refusal" })).rejects.toThrow(
+		/40/,
+	);
+});
 it("policy-exempt Ops remains exempt, not a new quota override", async () => {
 	const h = await baselineFixture();
 	const ops = chat("ops-home");
