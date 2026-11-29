@@ -214,10 +214,9 @@ of all six real lead homes that carry native applications.
 ### Release note: 4n bounded hold (Ops #1179, build B)
 
 Build B writes the 4n format. A native application holds the home for one slice at a time: the host
-ends the slice at the first pause-safe cursor after 2,000 ms held, or right away when a send, an open
-or an extension append is waiting (after at least one unit). Between slices the file is released,
-waiting sends run in order, extension appends made during the slice are written, and the application
-takes the file back and continues from its cursor; a resume marker is written only when the chat
+ends the slice at the first pause-safe cursor after 2,000 ms held, or right away when a send or an open
+is waiting or an extension append was refused (after at least one unit). Between slices the file is
+released, waiting sends run in order, and the application takes the file back and continues from its cursor; a resume marker is written only when the chat
 grew meanwhile. Pause-safe cursors are every operation boundary where no tool call is split from its
 result; an entry omitted before its run's archive line is identified by its receipt (the fold is
 archived before the first native operation). Something not allowed in the growth (a manual
@@ -225,11 +224,11 @@ compaction, branch navigation, an edit of a planned or protected entry) ends the
 abandoned: one journal record, the file released, never held; the next trigger plans a new
 application and reuses each unapplied run's fold when it is selected again unchanged.
 
-A held extension append is written in arrival order on the chat's current owner. If one fails to
-write (an uncertain write: it may or may not be on disk), it is logged and never retried, the ones
-after it stay held in order, the application does not report success (native recovery required, the
-chat stays closed to input), and recovery writes the rest before any waiting send. Held appends live
-in memory: a process restart before recovery loses them, as it would any accepted-but-unwritten work.
+A synchronous native append (`appendCustomEntry`, `appendSessionInfo`, `appendLabelChange`,
+`appendThinkingLevelChange`, reached through `pi.appendEntry`) is refused during a slice with
+`file-owned-for-compaction`, as in build A; retry after the pause, which comes at the next pause-safe
+cursor. Nothing is held in memory, so a normal return always means the entry is on the branch and in
+the file (Architecture ruling rm-24ff9017, 4n section "Synchronous native appends during a held slice").
 
 On the 318 MB Ops home copy with its 542-step plan: 267 pause-safe cursors, largest unit 5
 operations, provider view valid at every one; slices held 2,007-2,190 ms, the last (finish check)

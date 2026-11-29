@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { userInfo } from "node:os";
 import { pathToFileURL } from "node:url";
 import { createHash } from "node:crypto";
+import { AsyncResource } from "node:async_hooks";
 import { nativeFixture } from "../helpers/lead-compaction-fixture.js";
 import { createSparseHostPorts, type SparseLibrary } from "../../server/lead-compaction-sparse.js";
 import { LeadCompactionHost, type LeadHostPorts } from "../../server/lead-compaction-host.js";
@@ -133,7 +134,7 @@ const markerPhases = (branch: readonly { type: string; customType?: string; data
 	branch
 		.filter((e) => e.type === "custom" && e.customType === "openviking.lead-sparse")
 		.map((e) => (e.data as { phase: string }).phase);
-test("§4n a send and an append arriving mid-application go in at the next pause point, not after the whole shrink", async () => {
+test("§4n a send arriving mid-application goes in at the next pause point, not after the whole shrink", async () => {
 	const atPause = gate(),
 		continueApply = gate();
 	let pauses = 0,
@@ -167,9 +168,8 @@ test("§4n a send and an append arriving mid-application go in at the next pause
 		const applying = h.host.tryApply(ticket);
 		await atPause.promise;
 		const file = h.host.admission.file(h.source);
-		// Mid-slice: an extension append is held (not refused) and a send waits; neither touches the file yet.
+		// Mid-slice: a send waits outside native state; nothing touches the file yet.
 		const lines = readFileSync(h.source, "utf8").trimEnd().split("\n").length;
-		expect(h.manager.appendCustomEntry("queue-wait", { n: 1 })).toBeUndefined();
 		const sentAt = performance.now();
 		const input = h.session.prompt("owner send mid-application").then(() => performance.now() - sentAt);
 		expect(readFileSync(h.source, "utf8").trimEnd().split("\n").length).toBe(lines);
@@ -182,12 +182,11 @@ test("§4n a send and an append arriving mid-application go in at the next pause
 		expect(seenAtResume).toEqual({ inputs: 1, phases: ["start"] });
 		expect(waited).toBeLessThan(h.host.sliceHoldMs);
 		const branch = h.session.sessionManager.getBranch();
-		const held = branch.filter((e) => e.type === "custom" && e.customType === "queue-wait");
-		expect(held).toHaveLength(1);
 		const phases = markerPhases(branch);
 		expect(phases[0]).toBe("start");
 		expect(phases.at(-1)).toBe("applied");
-		expect(phases.filter((p) => p === "resume")).toHaveLength(1);
+		// The fixture's send writes nothing, so the leaf never moved: no resume marker (§4n Q4).
+		expect(phases.filter((p) => p === "resume")).toHaveLength(0);
 		// Each slice's hold is recorded; none of them waited for the whole application.
 		const holds = h.host.sliceHoldMilliseconds(h.source)!;
 		expect(holds.length).toBeGreaterThan(1);
@@ -244,7 +243,17 @@ test("§4n with nothing waiting a slice ends after its hold bound and the applic
 		await h.closeAll();
 	}
 }, 30000);
-test("§4n a held append whose write fails is never lost silently: no success, the failed one never retried, the rest kept in order for after recovery", async () => {
+/** The four synchronous native appends extensions reach through pi.appendEntry and friends (§4n ruling rm-24ff9017). */
+function syncAppends(manager: ReturnType<typeof SessionManager.open>, tag: string, labelTarget: string) {
+	return [
+		() => manager.appendCustomEntry(`refused-${tag}`, {}),
+		() => manager.appendSessionInfo(`refused-${tag}`),
+		() => manager.appendLabelChange(labelTarget, `refused-${tag}`),
+		() => manager.appendThinkingLevelChange("minimal"),
+	];
+}
+const fileText = (path: string) => readFileSync(path, "utf8");
+test("§4n a sync append during a held slice is refused and nothing is kept; after the pause it is written and readable at once", async () => {
 	const atPause = gate(),
 		continueApply = gate();
 	let pauses = 0;
@@ -263,40 +272,92 @@ test("§4n a held append whose write fails is never lost silently: no success, t
 			}),
 	}));
 	try {
+		const accepted = h.manager.appendCustomEntry("accepted-before", {});
+		expect(typeof accepted).toBe("string");
+		const labelTarget = h.manager.getBranch()[0].id;
 		const prepared = await h.executor.prepare(h.host.captureFence(h.session.sessionId));
 		const ticket = await h.executor.resume(prepared.planId, prepared.planHash);
 		h.session.getContextUsage = () => undefined;
 		const applying = h.host.tryApply(ticket);
 		await atPause.promise;
-		for (const name of ["held-a", "held-b", "held-c", "held-d"])
-			expect(h.manager.appendCustomEntry(name, {})).toBeUndefined();
-		// The disk fails writing held-b (as appendFileSync would: an uncertain write).
-		const manager = h.manager as unknown as { _persist(entry: { customType?: string }): void };
-		const persist = manager._persist;
-		let attempts = 0;
-		manager._persist = function (entry) {
-			if (entry.customType === "held-b" && ++attempts) throw new Error("ENOSPC: synthetic disk full");
-			return persist.call(this, entry);
-		};
-		continueApply.resolve();
-		const result = await applying;
-		// The application does not claim success; the existing uncertain-write contract applies.
-		expect(result).toMatchObject({ state: "blocked", errorCode: "native-recovery-required" });
 		const file = h.host.admission.file(h.source);
-		expect(file.recovery).toBe(true);
-		const custom = (m: { getBranch(): readonly { type: string; customType?: string }[] }) =>
-			m.getBranch().flatMap((e) => (e.type === "custom" && e.customType?.startsWith("held-") ? [e.customType] : []));
-		// Nothing after the uncertain write: held-c and held-d wait, in order.
-		expect(custom(h.session.sessionManager)).toEqual(["held-a"]);
-		await h.host.recover(h.session.sessionId);
-		const after = h.host.admission.file(h.source).session!.sessionManager;
-		expect(custom(after)).toEqual(["held-a", "held-c", "held-d"]);
-		expect(attempts).toBe(1);
-		expect(markerPhases(after.getBranch()).at(-1)).toBe("applied");
-		expect(h.native.pendingSparseApplications(after.getBranch())).toEqual([]);
-		expect([file.recovery, file.locked, file.applying, file.heldAppends.length]).toEqual([false, false, false, 0]);
+		const bytes = fileText(h.source);
+		const entriesBefore = h.manager.getEntries().length;
+		// F1: each of the four throws the existing refusal; no entry, no byte, no retained state.
+		for (const call of syncAppends(h.manager, "mid", labelTarget)) expect(call).toThrow("file-owned-for-compaction");
+		expect(fileText(h.source)).toBe(bytes);
+		expect(h.manager.getEntries()).toHaveLength(entriesBefore);
+		expect("heldAppends" in file).toBe(false);
+		// F2: process loss at this instant: a cold reopen holds exactly the calls that returned normally.
+		const cold = SessionManager.open(h.source).getEntries();
+		expect(cold.some((e) => e.id === accepted)).toBe(true);
+		expect(JSON.stringify(cold)).not.toContain("refused-mid");
+		// F3: the same call once the slice has paused returns an entry id the next sync branch read sees.
+		let after: { id: unknown; seen: boolean } | undefined;
+		const retried = h.host.admission.available(file).then(() => {
+			const id = h.manager.appendCustomEntry("after-pause", {});
+			after = { id, seen: h.manager.getBranch().some((e) => e.id === id) };
+		});
+		continueApply.resolve();
+		await retried;
+		const result = await applying;
+		expect(result.state).toBe("applied");
+		expect(typeof after?.id).toBe("string");
+		expect(after?.seen).toBe(true);
+		const reopened = SessionManager.open(h.source).getEntries();
+		expect(reopened.filter((e) => e.type === "custom" && e.customType === "after-pause")).toHaveLength(1);
+		// The append moved the leaf while released: one resume marker before the next operation.
+		expect(markerPhases(h.session.sessionManager.getBranch()).filter((p) => p === "resume")).toHaveLength(1);
+		expect(JSON.stringify(reopened)).not.toContain("refused-mid");
+		expect([file.recovery, file.locked, file.applying]).toEqual([false, false, false]);
 	} finally {
 		continueApply.resolve();
+		await h.closeAll();
+	}
+}, 30000);
+test("§4n a refused sync append ends the slice at the next pause point, even far below the hold bound", async () => {
+	let refusedAt: number | undefined, releasedAfterMs: number | undefined, firstPauseAfter: boolean | undefined;
+	// An extension's call comes from outside the application's ownership context (bound here, in the test's).
+	const outside = AsyncResource.bind((call: () => unknown) => call());
+	const h = await setup((library) => ({
+		...library,
+		applySparseNative: (app, port) =>
+			library.applySparseNative(app, {
+				...port,
+				sync: async () => {
+					await (port.sync as () => Promise<void>)();
+					if (refusedAt === undefined) {
+						expect(() => outside(() => h.manager.appendCustomEntry("refused-sync", {}))).toThrow(
+							"file-owned-for-compaction",
+						);
+						refusedAt = performance.now();
+						// F4: the refusal counts as contention.
+						expect(h.host.admission.contended(h.host.admission.file(h.source))).toBe(true);
+					}
+				},
+				pause: async (final: boolean) => {
+					const released = await (port.pause as (final: boolean) => Promise<boolean>)(final);
+					if (refusedAt !== undefined && firstPauseAfter === undefined) {
+						firstPauseAfter = released;
+						releasedAfterMs = performance.now() - refusedAt;
+					}
+					return released;
+				},
+			}),
+	}));
+	try {
+		h.host.sliceHoldMs = 60_000;
+		const prepared = await h.executor.prepare(h.host.captureFence(h.session.sessionId));
+		const ticket = await h.executor.resume(prepared.planId, prepared.planHash);
+		h.session.getContextUsage = () => undefined;
+		expect((await h.host.tryApply(ticket)).state).toBe("applied");
+		// Without the refusal this plan has two slices (finish check alone); the refusal adds one release.
+		expect(firstPauseAfter).toBe(true);
+		expect(h.host.sliceHoldMilliseconds(h.source)).toHaveLength(3);
+		expect(releasedAfterMs).toBeLessThan(2000);
+		expect(fileText(h.source)).not.toContain("refused-sync");
+		console.log(`[1179] refusal -> release ${releasedAfterMs!.toFixed(1)} ms`);
+	} finally {
 		await h.closeAll();
 	}
 }, 30000);

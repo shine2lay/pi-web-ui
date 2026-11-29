@@ -31,14 +31,6 @@ const changes = [
 	"setSessionFile",
 	"newSession",
 ] as const;
-/** §4n: small sync appends (extension entries, names, labels, thinking level) wait for the slice to end instead
- * of being refused; their callers never use the returned id beyond an optional lookup. */
-const heldDuringSlice = new Set<string>([
-	"appendCustomEntry",
-	"appendSessionInfo",
-	"appendLabelChange",
-	"appendThinkingLevelChange",
-]);
 const managers = new WeakSet<object>();
 const fencedMethods = new WeakMap<object, Map<string, { wrapper: Call; original: Call }>>();
 /** The method a manager's fence delegates to, only when `fn` is that manager's own fence wrapper. */
@@ -69,11 +61,6 @@ export function fenceManager(manager: AgentSession["sessionManager"], admission:
 				method !== "createBranchedSession"
 			)
 				throw new Error("detached-native-writer");
-			if (file.slice && heldDuringSlice.has(method) && !admission.owns(file)) {
-				// Replayed through the then-current owner's fence: recovery may have rebuilt the session.
-				file.heldAppends.push((current) => (current[method] as Call).apply(current, args));
-				return undefined;
-			}
 			const result = admission.mutation(
 				file,
 				() => original.apply(manager, args),

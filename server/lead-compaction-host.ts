@@ -318,8 +318,6 @@ export class LeadCompactionHost implements LeadNativeHost {
 			this.admission.recovered(file, replacement);
 			file.pendingSparse = undefined;
 			this.admission.owned(file, () => this.attach(replacement));
-			// §4n: appends held behind a failed one go in now, in order, before any waiting input.
-			this.admission.writeHeld(file);
 			this.ports.invalidate(replacement);
 			this.owed.delete(file.source);
 		} catch (error) {

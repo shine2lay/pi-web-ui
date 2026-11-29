@@ -19,18 +19,12 @@ export interface FileAdmission {
 	pendingSparse?: { applicationId: string; applicationHash: string };
 	/** §4n: a live sparse application runs, held (slice) or released between slices. */
 	applying: boolean;
-	/** §4n: set while the current slice holds the file; its start on the performance clock. */
-	slice?: { since: number };
-	/** Small sync appends that arrived during a slice; written in order on the file's current owner when it ends. */
-	readonly heldAppends: HeldAppend[];
-	/** A held append's write failed (an uncertain write): no more are written until native recovery. */
-	heldFailed?: boolean;
+	/** §4n: set while the current slice holds the file; its start on the performance clock, and whether a native
+	 * append was refused during it (contention: the slice ends at its next pause point). */
+	slice?: { since: number; refused?: boolean };
 	readonly waiters: (() => void)[];
 	checkpoint?: { messageEntryId: string; toolResultEntryIds: string[] };
 }
-
-/** One held append: written later on the then-current native owner (recovery may rebuild the session). */
-export type HeldAppend = (manager: AgentSession["sessionManager"]) => void;
 
 /** Process-local exclusive file ownership. Callers must use canonical real paths. */
 export class LeadAdmission {
@@ -76,7 +70,6 @@ export class LeadAdmission {
 				recovery: false,
 				internal: false,
 				applying: false,
-				heldAppends: [],
 				waiters: [],
 			};
 			this.files.set(source, file);
@@ -139,7 +132,11 @@ export class LeadAdmission {
 		return file.locked || file.recovery ? this.available(file).then(run) : run();
 	}
 	mutation<T>(file: FileAdmission, change: () => T, lifecycle = false): T {
-		if ((file.locked || file.recovery) && !this.owns(file)) throw new Error("file-owned-for-compaction");
+		if ((file.locked || file.recovery) && !this.owns(file)) {
+			// §4n: refused before acceptance, nothing kept; the caller retries after the slice's next pause point.
+			if (file.slice) file.slice.refused = true;
+			throw new Error("file-owned-for-compaction");
+		}
 		file.revision++;
 		if (lifecycle) file.generation++;
 		return change();
@@ -151,19 +148,12 @@ export class LeadAdmission {
 		return true;
 	}
 	private idle(file: FileAdmission): boolean {
-		return !(
-			file.locked ||
-			file.recovery ||
-			file.opening ||
-			file.active ||
-			file.pending ||
-			file.deferred ||
-			file.heldAppends.length
-		);
+		return !(file.locked || file.recovery || file.opening || file.active || file.pending || file.deferred);
 	}
-	/** §4n: something waits for this file (a send, an open, a held append): the slice ends at its next pause point. */
+	/** §4n: something waits for this file (a send, an open) or a native append was refused during this slice: the
+	 * slice ends at its next pause point. */
 	contended(file: FileAdmission): boolean {
-		return !!(file.waiters.length || file.opening || file.pending || file.heldAppends.length);
+		return !!(file.waiters.length || file.opening || file.pending || file.slice?.refused);
 	}
 	/** §4n slice start: the file is held for the application, as a recovery hold until it ends. */
 	beginSlice(file: FileAdmission, now: number): void {
@@ -172,32 +162,12 @@ export class LeadAdmission {
 		file.recovery = true;
 		file.slice = { since: now };
 	}
-	/** §4n pause point: release the file; held appends are written first, in arrival order, then waiters run. */
+	/** §4n pause point: release the file; waiters run in arrival order. */
 	pauseSlice(file: FileAdmission): void {
 		if (!file.locked || !file.slice) throw new Error("slice-not-owned");
-		this.writeHeld(file);
 		file.slice = undefined;
 		file.recovery = false;
 		this.release(file);
-	}
-	/** Writes the held appends in arrival order. The first failure is an uncertain write: it is never retried, the
-	 * rest stay held in order, nothing more is written until native recovery, and the error reaches the caller. */
-	writeHeld(file: FileAdmission): void {
-		if (file.heldFailed || !file.heldAppends.length) return;
-		const manager = file.session?.sessionManager;
-		if (!manager) throw new Error("native-owner-unavailable");
-		while (file.heldAppends.length) {
-			const append = file.heldAppends.shift()!;
-			try {
-				this.owned(file, () => append(manager));
-			} catch (error) {
-				file.heldFailed = true;
-				console.error(
-					`[lead-compaction] held append failed (not retried; ${file.heldAppends.length} kept for recovery): ${(error as Error).message}`,
-				);
-				throw Object.assign(new Error("held-append-failed"), { cause: error });
-			}
-		}
 	}
 	/** §4n: take the file back for the next slice once nothing waits or runs on it. */
 	resumeSlice(file: FileAdmission, now: number): boolean {
@@ -210,7 +180,6 @@ export class LeadAdmission {
 	endSlices(file: FileAdmission): void {
 		file.applying = false;
 		file.slice = undefined;
-		if (file.locked) this.writeHeld(file);
 	}
 	/** Only a verified recovery ticket may use this; queued input stays outside native state. */
 	acquireRecovery(file: FileAdmission): boolean {
@@ -222,7 +191,6 @@ export class LeadAdmission {
 	recovered(file: FileAdmission, session: AgentSession): void {
 		if (!file.recovery || !file.locked) throw new Error("recovery-not-owned");
 		if (session.sessionManager.getSessionFile() !== file.source) throw new Error("recovery-source-drift");
-		file.heldFailed = false;
 		file.session = session;
 		file.generation++;
 		file.revision++;
