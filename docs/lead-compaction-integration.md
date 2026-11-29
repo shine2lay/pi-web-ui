@@ -196,6 +196,21 @@ whole application went from 376 s to 32 s, a step from 635 ms to about 50 ms, th
 9.5 s to 3.1 s; each run appended exactly 544 lines. This is a mitigation only: the application still
 holds the home from start to finish. Short, bounded slices are Architecture 4n, built next.
 
+### Release note: 4n reader first (Ops #1179, build A)
+
+Architecture 4n changes the stored format of a native application: a long application may give the
+file back between short slices and continue after a resume marker, and an application that meets a
+not-allowed item in someone else's growth ends as abandoned (one journal record) instead of holding
+the home. Older code finds the end of an application by counting entries, so it would hold every
+home whose branch ever contains a resume marker; reverting both builds is not a safe undo.
+
+Required order: install build A (pi-openviking reader: reads resume markers and abandoned plans,
+never writes them), confirm it is live, then install build B (writes them). Rolling back build B
+lands on build A, never earlier. Build A also gives the event loop a turn during the entry and
+finish checks: on the 318 MB Ops home copy with its 542-step plan the longest event-loop block went
+from 3.1 s to 370 ms. The pending-application answer of build A equals the earlier code's on copies
+of all six real lead homes that carry native applications.
+
 ## Paired release and rollback
 
 Install the web orchestration and paired OpenViking executor/configuration/removal together
