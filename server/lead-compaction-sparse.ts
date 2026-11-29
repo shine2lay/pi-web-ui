@@ -41,6 +41,9 @@ export function createSparseHostPorts(options: {
 	captureFence(sessionId: string): Fence;
 	resolveHome(sessionId: string): { source: string; role: string; bindingEpoch: number } | undefined;
 	verifyPrefix(source: string, sessionId: string, bytes: number, hash: string): Promise<void>;
+	/** Released pass before the hold: renew the chat's durable-rows proof, so the held prefix checks parse only the
+	 * rows appended after it (Ops #1179). A failure leaves no proof: the held check then parses every row. */
+	primePrefix?(source: string, sessionId: string): Promise<void>;
 	/** The handoff journal; H writes its own native progress there (§4n R5), never through E's worker queue. */
 	planPath: string;
 }): LeadSparseHostPorts {
@@ -80,6 +83,7 @@ export function createSparseHostPorts(options: {
 			// The plan's frozen native prefix length is one of the digests the entry check reads (§4n inspect).
 			const extra = verified ? [application(verified).nativePrefixIds.length] : [];
 			await cacheOf(session).fill(keyOf(session), () => session.sessionManager.getBranch(), extra);
+			if (verified) await options.primePrefix?.(verified.fence.source, session.sessionId).catch(() => {});
 			return performance.now() - started;
 		},
 		cacheRows(session) {

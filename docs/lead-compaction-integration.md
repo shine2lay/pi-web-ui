@@ -248,6 +248,17 @@ released pass again. Recovery and the cold worker keep the full pass. The slice 
 `releasedPassMs` and `heldRows`. Copy bench (318 MB, 542 steps): entry 2,006 -> 761 ms, finish slice
 1,772 -> 712 ms, rows digested under the hold 2. Undo: rollback to the previous build B carrier.
 
+### Held prefix check parses only new rows (Ops #1179)
+
+Live on the cache build the Ops home still held 7,200 ms at entry and 5,075 ms at finish: the prefix
+check's worker parsed every row of the 322 MB chat (~1.9 s) and then read and hashed it again, twice per
+application. It now runs OpenViking `checkDurableRows`: one read and one hash pass give the plan's prefix
+digest and a proof of the whole file, and only the rows after this chat's last proof are parsed when the
+same pass shows those bytes unchanged. `nativePrefixVerifier` keeps the proofs (plain data, re-proved by
+hash, dropped on a failed check) and `prime` renews one in the released pass of `tryApply`. Refusals are
+those of the whole-file reader. Copy with the production ports: entry 3,420 -> 1,336-1,426 ms, finish
+3,070 -> 816-906 ms, prefix check 2.5 s -> 340-392 ms. Undo: rollback to 917fc1d4 (same records).
+
 ## Paired release and rollback
 
 Install the web orchestration and paired OpenViking executor/configuration/removal together

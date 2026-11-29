@@ -19,6 +19,8 @@ async function request(
 	afterEstimate?: number;
 	validated?: boolean;
 	pending?: { applicationId: string; applicationHash: string; startEntryId: string }[];
+	proof?: unknown;
+	parsedFrom?: number;
 }> {
 	if (
 		[
@@ -80,11 +82,33 @@ export function nativeRecoveryInspection(config: ColdNativeConfig) {
 		return result.pending ?? [];
 	};
 }
-export function nativePrefixVerifier(config: ColdNativeConfig) {
-	return async (source: string, sessionId: string, bytes: number, hash: string): Promise<void> => {
-		const result = await request(config, { mode: "prefix", source, sessionId, bytes, hash });
-		if (result.validated !== true) throw new Error("native-prefix-unverified");
+export interface NativePrefixVerifier {
+	/** The plan's prefix bytes still hash to `hash`, and the whole file is durable (Ops #1179: one read and hash pass;
+	 * rows before the last proof of this chat are parsed again only if their bytes changed). */
+	(source: string, sessionId: string, bytes: number, hash: string): Promise<void>;
+	/** Released pass: renew this chat's proof, so the check under the hold parses only rows appended after it. */
+	prime(source: string, sessionId: string): Promise<void>;
+	/** Where row parsing started in this chat's last check (0 = every row); for the slice log and tests. */
+	parsedFrom(source: string, sessionId: string): number | undefined;
+}
+export function nativePrefixVerifier(config: ColdNativeConfig): NativePrefixVerifier {
+	// Proofs are plain data the worker re-proves by hash; a failed check drops the chat's proof.
+	const proofs = new Map<string, { proof: unknown; parsedFrom: number }>();
+	const check = async (source: string, sessionId: string, plan: { bytes: number; hash: string } | undefined) => {
+		const key = `${sessionId}\n${source}`;
+		const known = proofs.get(key)?.proof;
+		proofs.delete(key);
+		const result = await request(config, { mode: "prefix", source, sessionId, known, ...plan });
+		if (result.validated !== true || !result.proof) throw new Error("native-prefix-unverified");
+		proofs.set(key, { proof: result.proof, parsedFrom: result.parsedFrom ?? 0 });
 	};
+	return Object.assign(
+		(source: string, sessionId: string, bytes: number, hash: string) => check(source, sessionId, { bytes, hash }),
+		{
+			prime: (source: string, sessionId: string) => check(source, sessionId, undefined),
+			parsedFrom: (source: string, sessionId: string) => proofs.get(`${sessionId}\n${source}`)?.parsedFrom,
+		},
+	);
 }
 export function nativeSourceVerifier(config: ColdNativeConfig): (source: string, sessionId: string) => Promise<void> {
 	return async (source, sessionId) => {

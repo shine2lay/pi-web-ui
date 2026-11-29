@@ -43,7 +43,8 @@ function gate() {
 	});
 	return { promise, resolve };
 }
-async function setup(wrap?: (library: SparseLibrary) => SparseLibrary) {
+/** `prefixChecks`: the production prefix verifier (its worker and its proofs) instead of the direct-hash stub. */
+async function setup(wrap?: (library: SparseLibrary) => SparseLibrary, options: { prefixChecks?: number[] } = {}) {
 	const h = await nativeFixture({ inputHold: Promise.resolve(), leadingProtected: true });
 	const dir = dirname(h.source),
 		identitiesDir = join(dir, "identities");
@@ -106,6 +107,7 @@ async function setup(wrap?: (library: SparseLibrary) => SparseLibrary) {
 		sparseNativeStarted: handoffPlan.sparseNativeStarted,
 	} as SparseLibrary;
 	if (wrap) library = wrap(library);
+	const verifier = options.prefixChecks ? nativePrefixVerifier({ ...config, openVikingRoot: root }) : undefined;
 	h.configurePorts({
 		acknowledge: (prepared, result) => executor.acknowledge(prepared, result),
 		sparse: createSparseHostPorts({
@@ -113,9 +115,15 @@ async function setup(wrap?: (library: SparseLibrary) => SparseLibrary) {
 			captureFence: (id) => h.host.captureFence(id),
 			resolveHome: (id) =>
 				id === h.session.sessionId ? { source: h.source, role: "ops", bindingEpoch: 0 } : undefined,
-			verifyPrefix: async (source, _sid, n, digest) => {
-				expect(hash(readFileSync(source).subarray(0, n))).toBe(digest);
-			},
+			verifyPrefix: verifier
+				? async (source, sid, n, digest) => {
+						await verifier(source, sid, n, digest);
+						options.prefixChecks!.push(verifier.parsedFrom(source, sid)!);
+					}
+				: async (source, _sid, n, digest) => {
+						expect(hash(readFileSync(source).subarray(0, n))).toBe(digest);
+					},
+			...(verifier ? { primePrefix: verifier.prime } : {}),
 			planPath: config.planPath,
 		}),
 	});
@@ -450,6 +458,42 @@ test("§4n the finish check always gets a slice of its own, even with no bound r
 		expect((await h.host.tryApply(ticket)).state).toBe("applied");
 		expect(h.host.sliceHoldMilliseconds(h.source)).toHaveLength(2);
 		expect(markerPhases(h.session.sessionManager.getBranch())).toEqual(["start", "applied"]);
+	} finally {
+		await h.closeAll();
+	}
+}, 30000);
+test("held prefix checks parse only the rows appended after the released pass's proof (Ops #1179)", async () => {
+	// Live 2026-11-29: each held prefix check re-parsed the whole 322 MB chat (~2.5 s) at entry and at finish.
+	const prefixChecks: number[] = [];
+	const h = await setup(undefined, { prefixChecks });
+	try {
+		const prepared = await h.executor.prepare(h.host.captureFence(h.session.sessionId));
+		const ticket = await h.executor.resume(prepared.planId, prepared.planHash);
+		h.session.getContextUsage = () => undefined;
+		const size = readFileSync(h.source).length;
+		expect((await h.host.tryApply(ticket)).state).toBe("applied");
+		// Entry and finish: neither parses from the start. The entry check starts where the released proof ended (the
+		// whole chat then), the finish check where the entry check's proof ended: only the application's own rows.
+		expect(prefixChecks).toEqual([size, size]);
+		expect(readFileSync(h.source).length).toBeGreaterThan(size);
+	} finally {
+		await h.closeAll();
+	}
+}, 30000);
+test("a failed prefix check keeps no proof: the next check parses every row again (Ops #1179)", async () => {
+	const h = await setup();
+	try {
+		const verify = nativePrefixVerifier(h.config),
+			sid = h.session.sessionId,
+			raw = readFileSync(h.source);
+		await verify.prime(h.source, sid);
+		expect(verify.parsedFrom(h.source, sid)).toBe(0);
+		await verify(h.source, sid, 100, hash(raw.subarray(0, 100)));
+		expect(verify.parsedFrom(h.source, sid)).toBe(raw.length);
+		await expect(verify(h.source, sid, 100, hash(Buffer.from("other")))).rejects.toThrow();
+		expect(verify.parsedFrom(h.source, sid)).toBeUndefined();
+		await verify(h.source, sid, 100, hash(raw.subarray(0, 100)));
+		expect(verify.parsedFrom(h.source, sid)).toBe(0);
 	} finally {
 		await h.closeAll();
 	}

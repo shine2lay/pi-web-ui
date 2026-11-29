@@ -33,14 +33,28 @@ async function afterEstimate(manager: any): Promise<number> {
 	return api.estimateProjectedContextTokens(manager.buildSessionProjection(), manager.getBranch()).tokens;
 }
 async function apply() {
-	if (workerData.mode === "inspect" || workerData.mode === "prefix") {
+	if (workerData.mode === "prefix") {
+		// One read, one hash pass: the plan's prefix digest, and every row parsed except those a still-valid proof from
+		// an earlier check covers (same bytes by hash). Without a plan prefix (`hash` absent) it only renews the proof.
+		const { bytes, hash: expected, known } = workerData as { bytes?: number; hash?: string; known?: unknown };
+		if (expected !== undefined && (!Number.isSafeInteger(bytes) || bytes! < 1 || !/^[a-f0-9]{64}$/.test(expected)))
+			throw new Error("invalid-prefix-proof");
+		const reader = await moduleAt("fold-binding.ts");
+		const checked = reader.checkDurableRows(
+			workerData.source,
+			workerData.sessionId,
+			config.sessionsRoot,
+			bytes ?? 0,
+			known,
+		);
+		if (checked.proof.version !== 3) throw new Error("unsupported-native-version");
+		if (expected !== undefined && checked.prefixDigest !== expected) throw new Error("native-prefix-changed");
+		return { validated: true, proof: checked.proof, parsedFrom: checked.parsedFrom };
+	}
+	if (workerData.mode === "inspect") {
 		const reader = await moduleAt("fold-binding.ts");
 		const snapshot = reader.readDurableFoldBinding(workerData.source, workerData.sessionId, config.sessionsRoot);
 		if (snapshot.entries[0]?.version !== 3) throw new Error("unsupported-native-version");
-		if (workerData.mode === "prefix") {
-			await prefix(workerData.source, workerData.bytes, workerData.hash);
-			return { validated: true };
-		}
 		const [{ SessionManager }, recovery, plans] = await Promise.all([
 			import(pathToFileURL(config.sdkModule).href),
 			moduleAt("lead-sparse-recovery.ts"),
