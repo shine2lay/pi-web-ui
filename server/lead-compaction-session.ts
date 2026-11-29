@@ -32,6 +32,12 @@ const changes = [
 	"newSession",
 ] as const;
 const managers = new WeakSet<object>();
+const fencedMethods = new WeakMap<object, Map<string, { wrapper: Call; original: Call }>>();
+/** The method a manager's fence delegates to, only when `fn` is that manager's own fence wrapper. */
+export function leadFenceOriginal(manager: object, method: string, fn: unknown): Function | undefined {
+	const fenced = fencedMethods.get(manager)?.get(method);
+	return fenced && fenced.wrapper === fn ? fenced.original : undefined;
+}
 export const managerFenceRevision = new WeakMap<object, number>();
 const notes = new WeakMap<FileAdmission, { customType: unknown; content: unknown; details: unknown }[]>();
 /** Protect every public manager mutation, including writes originating inside the SDK. */
@@ -39,55 +45,55 @@ export function fenceManager(manager: AgentSession["sessionManager"], admission:
 	if (managers.has(manager) || !manager.getSessionFile()) return;
 	managers.add(manager);
 	managerFenceRevision.set(manager, admission.file(manager.getSessionFile()!).revision);
+	const wrapped = new Map<string, { wrapper: Call; original: Call }>();
+	fencedMethods.set(manager, wrapped);
 	for (const method of [...appends, ...changes]) {
 		const original = manager[method] as Call;
 		if (typeof original !== "function") throw new Error("unsupported-native-api");
-		Object.defineProperty(manager, method, {
-			configurable: true,
-			writable: true,
-			value: (...args: unknown[]) => {
-				const source = manager.getSessionFile();
-				if (!source) return original.apply(manager, args);
-				const file = admission.file(source);
-				if (
-					file.session &&
-					file.session.sessionManager !== manager &&
-					!admission.owns(file) &&
-					method !== "createBranchedSession"
-				)
-					throw new Error("detached-native-writer");
-				const result = admission.mutation(
-					file,
-					() => original.apply(manager, args),
-					(changes as readonly string[]).includes(method),
+		const wrapper = (...args: unknown[]) => {
+			const source = manager.getSessionFile();
+			if (!source) return original.apply(manager, args);
+			const file = admission.file(source);
+			if (
+				file.session &&
+				file.session.sessionManager !== manager &&
+				!admission.owns(file) &&
+				method !== "createBranchedSession"
+			)
+				throw new Error("detached-native-writer");
+			const result = admission.mutation(
+				file,
+				() => original.apply(manager, args),
+				(changes as readonly string[]).includes(method),
+			);
+			if ((changes as readonly string[]).includes(method)) file.checkpoint = undefined;
+			if (method === "appendMessage" && typeof result === "string") {
+				const role = (args[0] as { role?: string })?.role;
+				if (role === "assistant") file.checkpoint = { messageEntryId: result, toolResultEntryIds: [] };
+				else if (role === "toolResult") file.checkpoint?.toolResultEntryIds.push(result);
+			}
+			if (method === "appendCustomMessageEntry") {
+				const pending = notes.get(file) ?? [];
+				const index = pending.findIndex(
+					(n) => n.customType === args[0] && n.content === args[1] && n.details === args[3],
 				);
-				if ((changes as readonly string[]).includes(method)) file.checkpoint = undefined;
-				if (method === "appendMessage" && typeof result === "string") {
-					const role = (args[0] as { role?: string })?.role;
-					if (role === "assistant") file.checkpoint = { messageEntryId: result, toolResultEntryIds: [] };
-					else if (role === "toolResult") file.checkpoint?.toolResultEntryIds.push(result);
+				if (index >= 0) {
+					pending.splice(index, 1);
+					file.deferred--;
 				}
-				if (method === "appendCustomMessageEntry") {
-					const pending = notes.get(file) ?? [];
-					const index = pending.findIndex(
-						(n) => n.customType === args[0] && n.content === args[1] && n.details === args[3],
-					);
-					if (index >= 0) {
-						pending.splice(index, 1);
-						file.deferred--;
-					}
-				}
-				if (file.session?.sessionManager === manager && manager.getSessionFile() !== source) {
-					const session = file.session;
-					file.session = undefined;
-					file.generation++;
-					admission.attach(session);
-				}
-				const currentSource = manager.getSessionFile();
-				if (currentSource) managerFenceRevision.set(manager, admission.file(currentSource).revision);
-				return result;
-			},
-		});
+			}
+			if (file.session?.sessionManager === manager && manager.getSessionFile() !== source) {
+				const session = file.session;
+				file.session = undefined;
+				file.generation++;
+				admission.attach(session);
+			}
+			const currentSource = manager.getSessionFile();
+			if (currentSource) managerFenceRevision.set(manager, admission.file(currentSource).revision);
+			return result;
+		};
+		wrapped.set(method, { wrapper, original });
+		Object.defineProperty(manager, method, { configurable: true, writable: true, value: wrapper });
 	}
 }
 /** Install after prompt-start/home-inbox wrappers. Fast path adds no admission await. */

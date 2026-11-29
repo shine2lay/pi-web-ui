@@ -2,6 +2,15 @@
 import { closeSync, constants, fstatSync, fsyncSync, openSync, readSync, statSync, type Stats } from "node:fs";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import type { QuestionCommit, QuestionCommitResult } from "./queue-question-port.js";
+import { leadFenceOriginal } from "./lead-compaction-session.js";
+
+/** The prototype's method, or the lead-shrink fence's synchronous wrapper around exactly it (Ops #1181).
+ * The fenced write still goes through admission: a shrink owning the file refuses it with its own error. */
+function nativeMethod(manager: SessionManager, name: string): boolean {
+	const native = Reflect.get(SessionManager.prototype, name);
+	const current = Reflect.get(manager, name);
+	return current === native || leadFenceOriginal(manager, name, current) === native;
+}
 
 /** Capability detection only. It cannot attest a successful write; acknowledgement below must do that. */
 export function supportsNativeQuestionWrite(value: unknown): value is SessionManager {
@@ -10,8 +19,8 @@ export function supportsNativeQuestionWrite(value: unknown): value is SessionMan
 		Object.getPrototypeOf(value) === SessionManager.prototype &&
 		value.isPersisted() &&
 		Reflect.get(value, "flushed") === true &&
-		["appendCustomEntry", "appendCustomMessageEntry", "_appendEntry", "_persist"].every(
-			(name) => Reflect.get(value, name) === Reflect.get(SessionManager.prototype, name),
+		["appendCustomEntry", "appendCustomMessageEntry", "_appendEntry", "_persist"].every((name) =>
+			nativeMethod(value, name),
 		)
 	);
 }
