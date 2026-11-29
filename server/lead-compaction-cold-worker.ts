@@ -86,7 +86,6 @@ async function apply() {
 		const app = plan.application;
 		const authorityOptions = {
 			...config,
-			bindingCache: {},
 			roleOf: () => app.binding.principal,
 			isWorker: () => false,
 		};
