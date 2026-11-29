@@ -30,7 +30,7 @@ export function sameTextHint(roles: readonly string[]): string {
 }
 
 export { MESSAGE_ROLE_TOOL_NAME };
-import { homeInboxApprovalsUnavailable, homeInboxReply } from "./inbox-home-host.js";
+import { homeInboxApprovalsUnavailable, homeInboxReply, homeInboxStarted } from "./inbox-home-host.js";
 
 /** Implemented by ClientSession (the chat this runtime belongs to). */
 export interface MessageRoleHost {
@@ -188,6 +188,7 @@ export function makeMessageRoleTool(host: MessageRoleHost): ToolDefinition {
 				...(p.tags !== undefined ? { tags: p.tags } : {}),
 				...(p.confirmNewTag !== undefined ? { confirmNewTag: p.confirmNewTag } : {}),
 			};
+			await homeInboxStarted(); // Ops #1180: right after a restart, wait for the cutover instead of a refusal
 			const inbox = await homeInboxReply(sender, { ...input, grant: p.grant } as RoleMessageSendInput, _id);
 			const res =
 				inbox ?? (guard ? await guard.send(sender, { ...input, grant: p.grant }, _id) : service.send(sender, input));

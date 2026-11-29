@@ -28,6 +28,8 @@ Admission checks the canonical actor and current writer-lock identity, byte-exac
 
 Dropped on 2026-11-28 (Shine, decision `ask:toolu_01QtbfUHXnfuT2RJcLLB1h7c`: "lets just drop it altogether"): the one-hour hold on capped roles after every restart. It refused every lead-to-lead message for an hour after each install, and five installs in one day kept handoffs blocked. Capped roles now send at once after a restart; the 40-an-hour limit is unchanged and counts the saved rows of the last hour, so a send that crashed before its row was saved can go uncounted. Policy-exempt roles remain exempt. Elapsed time alone never did qualify admission: writer/source/ledger/actor predicates still apply.
 
+Start-up wait (Ops #1180, after COO's sends at 17:27 were refused "cutover not ready" right after a restart): a registered `message_role` send made before the first start attempt ends waits for it, at most `HOME_INBOX_START_WAIT_MS` (120 s), then meets the unchanged admission. A failed start, or one still running at the bound, is refused with the same "cutover not ready" text as before.
+
 Native persistence uses file and directory flushes and exact readback. A save failure returns unknown/refusal, does not kick delivery or acknowledge a reply, and fences further admission. Unconfirmed records cannot be delivered by a later queued tick. Retrying a known accepted original refuses duplicates.
 
 ## Checks and historical evidence
@@ -36,6 +38,7 @@ Native persistence uses file and directory flushes and exact readback. A save fa
 - `tests/unit/inbox-native-ordering-readonly.test.ts`: source-only permutation, unknown id/metadata, no ledger/guard reads or writes, native fallback and projection parity.
 - `tests/unit/inbox-native-ordering-restart.test.ts`: fresh boundary/source-reader restart preserves three buffered requests once; aborted turn consumes none.
 - `tests/unit/inbox-native-baseline.test.ts`: real producer crash -> degraded native host -> old/new and worker-origin replies; held old effect; identity/causality/control refusals; drift and planted save failure.
+- `tests/unit/inbox-native-start-wait.test.ts`: send during start-up delivered once after it; failed start and overlong start refused with today's text.
 - `tests/unit/inbox-native-policy.test.ts`: depth/hourly/exempt rules, original unanswered wrapper, racing reply uniqueness, fresh source reader and canonical pruning pins.
 - `tests/unit/inbox-prepared-maintenance.test.ts`: preserved historical priority-recovery success assertions, explicitly expected to fail; NOT native-baseline or restoration proof.
 - `tests/unit/inbox-home-unavailable.test.ts`: pre-native honest-status failing-first correction (one phantom claim before fix, zero after).

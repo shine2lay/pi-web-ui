@@ -24,6 +24,8 @@ import { samePath } from "./identities.js";
 import type { RoleMessageGuardSendResult } from "./role-message-guard-host.js";
 
 type Home = { id: string; homeChat?: string | null };
+/** Ops #1180: how long a send waits for the HOME inbox start after a restart before it is refused. */
+export const HOME_INBOX_START_WAIT_MS = 120_000;
 let service: InboxHomeHost | undefined;
 export function configureInboxHome(host: InboxHomeHost | undefined): void {
 	service = host;
@@ -52,6 +54,9 @@ export class InboxHomeHost {
 	private readonly baseline: NativeInboxBaseline;
 	private landings = new Map<string, Promise<void>>();
 	private replies = new Map<string, Promise<unknown>>();
+	private startSettled!: () => void;
+	/** Settles (never rejects) once the first start attempt ends, whether it worked or failed. */
+	private readonly startAttempt = new Promise<void>((resolve) => (this.startSettled = resolve));
 	/** The guard must recover before inbox intents can be qualified. */
 	async startWithGuard(changed: () => void): Promise<void> {
 		try {
@@ -60,13 +65,29 @@ export class InboxHomeHost {
 		} catch (error) {
 			console.error("HOME inbox recovery unavailable", error);
 		} finally {
+			this.startSettled();
 			changed();
+		}
+	}
+	/** Ops #1180: a send made before the native cutover exists waits for the start attempt (bounded), then
+	 *  meets the unchanged admission; a failed or overlong start is still refused by it. */
+	async whenStarted(): Promise<void> {
+		if (this.mode !== "temporary_native_baseline") return;
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		try {
+			await Promise.race([this.startAttempt, new Promise<void>((r) => (timer = setTimeout(r, this.startWaitMs)))]);
+		} finally {
+			clearTimeout(timer);
 		}
 	}
 	async start(): Promise<void> {
 		this.ready = false;
 		if (this.mode === "temporary_native_baseline") {
-			this.baseline.start();
+			try {
+				this.baseline.start();
+			} finally {
+				this.startSettled();
+			}
 			return;
 		}
 		if (this.ports.guard.state.status !== "ready")
@@ -79,6 +100,7 @@ export class InboxHomeHost {
 		readonly ports: InboxRuntimePorts,
 		readonly homes: () => readonly Home[],
 		readonly mode: HomeInboxMode = "priority",
+		private readonly startWaitMs = HOME_INBOX_START_WAIT_MS,
 	) {
 		this.baseline = new NativeInboxBaseline(ports, homes);
 		if (mode === "temporary_native_baseline")
@@ -387,6 +409,10 @@ export function installHomeInboxBoundary(session: AgentSession): void {
 }
 export function homeInboxApprovalsUnavailable(): boolean {
 	return service?.mode === "temporary_native_baseline";
+}
+/** Ops #1180: resolves once the HOME inbox start attempt ended, or after its bound; never rejects. */
+export function homeInboxStarted(): Promise<void> {
+	return service ? service.whenStarted() : Promise.resolve();
 }
 export function homeInboxReply(
 	sender: RoleMessageSender,

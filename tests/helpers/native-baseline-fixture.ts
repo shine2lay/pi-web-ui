@@ -16,8 +16,11 @@ afterEach(() => {
 	for (const item of made.splice(0)) item.stop();
 });
 
+/** Start-up still running when the fixture returns: the guard's start waits for `gate` (Ops #1180). */
+export type DeferredStart = { gate: Promise<void>; waitMs?: number };
+
 /** Real producer and native stores; only the external filesystem boundary simulates the crash. */
-export async function baselineFixture(crashOnReply = false) {
+export async function baselineFixture(crashOnReply = false, deferred?: DeferredStart) {
 	const h = await setup();
 	const store = (
 		h.w.host as unknown as { store: { options: { boundary: ((phase: GuardFileBoundary) => void) | null } } }
@@ -56,12 +59,23 @@ export async function baselineFixture(crashOnReply = false) {
 		{ ...h.runtime.ports, messages: h.w.rm, guard: h.w.host },
 		() => h.w.roles,
 		"temporary_native_baseline",
+		deferred?.waitMs,
 	);
-	await host.startWithGuard(() => {});
-	configureInboxHome(host);
-	expect(h.w.host.state.status).toBe("degraded");
 	const journalBytes = readFileSync(journal);
 	const ledgerBytes = readFileSync(h.ledgerFile);
+	let started: Promise<void> = Promise.resolve();
+	if (deferred) {
+		const guardStart = h.w.host.start.bind(h.w.host);
+		h.w.host.start = async () => {
+			await deferred.gate;
+			await guardStart();
+		};
+		started = host.startWithGuard(() => {});
+	} else {
+		await host.startWithGuard(() => {});
+		expect(h.w.host.state.status).toBe("degraded");
+	}
+	configureInboxHome(host);
 	let call = 0;
 	const invoke = async (role: string, file: string, input: Record<string, unknown>, context = "") => {
 		const tool = makeMessageRoleTool({
@@ -75,6 +89,7 @@ export async function baselineFixture(crashOnReply = false) {
 	return {
 		...h,
 		host,
+		started,
 		journal,
 		journalBytes,
 		ledgerBytes,
