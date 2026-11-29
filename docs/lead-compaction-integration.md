@@ -185,6 +185,17 @@ real concurrent copies before installation. One QA installed blind final checks 
 checklist, diff and source pins independently, including the authorized next normal model call.
 No production reliability claim follows from this document or isolated native tests.
 
+## A long native application held the home for minutes (Ops #1179, stage 1)
+
+Owner-found 2026-11-28: the Ops lead home stayed owned for 17-27 minutes while a 543-756 step
+sparse application ran, so his send, queue wakes and opens waited behind it. pi-openviking 2ef9de4
+makes each step cheaper with the same checks: the lead journal reader validates only the appended
+tail (the earlier bytes must be byte-identical, or it reads everything again), and the prefix digests
+are computed in one canonical pass. On a copy of the 318 MB Ops home with its real 542-step plan the
+whole application went from 376 s to 32 s, a step from 635 ms to about 50 ms, the entry check from
+9.5 s to 3.1 s; each run appended exactly 544 lines. This is a mitigation only: the application still
+holds the home from start to finish. Short, bounded slices are Architecture 4n, built next.
+
 ## Paired release and rollback
 
 Install the web orchestration and paired OpenViking executor/configuration/removal together
