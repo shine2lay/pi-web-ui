@@ -259,6 +259,17 @@ hash, dropped on a failed check) and `prime` renews one in the released pass of 
 those of the whole-file reader. Copy with the production ports: entry 3,420 -> 1,336-1,426 ms, finish
 3,070 -> 816-906 ms, prefix check 2.5 s -> 340-392 ms. Undo: rollback to 917fc1d4 (same records).
 
+### One chat fsync per pause-safe unit (Ops #1179)
+
+Live on f7108214 a 9-append application spent 2,370 ms in 9 chat fsyncs (263 ms each) inside its holds.
+The OpenViking kernel now appends a pause-safe unit's rows in plan order, makes them durable with ONE fsync
+and a readback, then writes the per-operation journal records as before (Architecture 4n "One chat fsync
+per pause-safe unit"). Markers keep their own fsync; a failed fsync records nothing of the unit. Records and
+reader are unchanged: a crash between a unit's fsync and its records leaves rows without records, which
+recovery owns as before (`lead-compaction-unit-sync.test.ts`: no send admitted, foreign appends refused,
+recovery finishes once, live and cold). Copy: fsync 544 -> 270 per 542-step application. Entry and finish
+holds are not addressed by this. Undo: rollback to f7108214 (same records).
+
 ## Paired release and rollback
 
 Install the web orchestration and paired OpenViking executor/configuration/removal together
