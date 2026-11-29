@@ -35,6 +35,34 @@ export interface SliceStages {
 export class HoldStageTimer {
 	private readonly done: SliceStages[] = [];
 	private current: SliceStages["stages"] = {};
+	private readonly entryPorts: Record<string, Tally> = {};
+	private journal: Record<string, unknown> = {};
+	get isEntry(): boolean {
+		return this.done.length === 0;
+	}
+	/** Fixed scalar allowlist: never serialize a reader record, path, or error message. */
+	entryJournal(facts: Record<string, unknown>): void {
+		if (!this.isEntry) return;
+		for (const name of ["readMs", "decodeMs", "admitMs", "freezeMs", "otherMs", "totalMs"]) {
+			const value = facts[name];
+			if (typeof value === "number" && Number.isFinite(value) && value >= 0) this.journal[name] = value;
+		}
+		if (["cold", "rebuild", "tail", "hit", "missing"].includes(String(facts.cache))) this.journal.cache = facts.cache;
+	}
+	entryDetail(): string {
+		const ports = Object.entries(this.entryPorts).map(
+			([name, t]) => `${name}:${t.count}/${Math.round(t.sumMs)}/${Math.round(t.maxMs)}`,
+		);
+		return (
+			(ports.length ? ` entryPorts=${ports.join(",")}` : "") +
+			Object.entries(this.journal)
+				.map(
+					([name, value]) =>
+						` journal${name[0].toUpperCase() + name.slice(1)}=${typeof value === "number" ? Math.round(value) : value}`,
+				)
+				.join("")
+		);
+	}
 	record(stage: HoldStage, ms: number): void {
 		const t = (this.current[stage] ??= { count: 0, sumMs: 0, maxMs: 0 });
 		t.count++;
@@ -61,7 +89,21 @@ export class HoldStageTimer {
 		for (const [name, stage] of Object.entries(PORT_STAGE)) {
 			const fn = port[name];
 			if (typeof fn === "function")
-				out[name] = (...args: unknown[]) => this.time(stage, () => (fn as (...a: unknown[]) => unknown)(...args));
+				out[name] = (...args: unknown[]) =>
+					this.time(stage, () => {
+						if (!this.isEntry || !["started", "projection", "get"].includes(name))
+							return (fn as (...a: unknown[]) => unknown)(...args);
+						const began = performance.now();
+						try {
+							return (fn as (...a: unknown[]) => unknown)(...args);
+						} finally {
+							const ms = performance.now() - began;
+							const tally = (this.entryPorts[name] ??= { count: 0, sumMs: 0, maxMs: 0 });
+							tally.count++;
+							tally.sumMs += ms;
+							tally.maxMs = Math.max(tally.maxMs, ms);
+						}
+					});
 		}
 		return out as P;
 	}
@@ -95,15 +137,18 @@ export const otherMs = (s: SliceStages) =>
 /** ` stages.entry=hold:5055,prefix:1/368/368,...,other:1234` (count/sum/max ms per label, constant order). */
 export function formatHoldStages(timer: HoldStageTimer): string {
 	const r = Math.round;
-	return Object.entries(timer.phases())
-		.map(([phase, s]) => {
-			const parts = [`hold:${r(s.holdMs)}`, ...(phase === "mid" ? [`slices:${s.slices}`] : [])];
-			for (const stage of HOLD_STAGES) {
-				const t = s.stages[stage];
-				if (t) parts.push(`${stage}:${t.count}/${r(t.sumMs)}/${r(t.maxMs)}`);
-			}
-			parts.push(`other:${r(otherMs(s))}`);
-			return ` stages.${phase}=${parts.join(",")}`;
-		})
-		.join("");
+	return (
+		timer.entryDetail() +
+		Object.entries(timer.phases())
+			.map(([phase, s]) => {
+				const parts = [`hold:${r(s.holdMs)}`, ...(phase === "mid" ? [`slices:${s.slices}`] : [])];
+				for (const stage of HOLD_STAGES) {
+					const t = s.stages[stage];
+					if (t) parts.push(`${stage}:${t.count}/${r(t.sumMs)}/${r(t.maxMs)}`);
+				}
+				parts.push(`other:${r(otherMs(s))}`);
+				return ` stages.${phase}=${parts.join(",")}`;
+			})
+			.join("")
+	);
 }

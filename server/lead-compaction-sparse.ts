@@ -34,7 +34,7 @@ export interface SparseLibrary {
 		progress:
 			{ phase: "native"; cursor: number; nativeId: string } | { phase: "abandoned"; cursor: number; reason: string },
 	): void;
-	sparseNativeStarted(planPath: string, planId: string): boolean;
+	sparseNativeStarted(planPath: string, planId: string, timing?: Record<string, unknown>): boolean;
 }
 export function createSparseHostPorts(options: {
 	library: SparseLibrary;
@@ -160,7 +160,14 @@ export function createSparseHostPorts(options: {
 					authorize,
 					progress: async (cursor: number, nativeId: string) =>
 						library.appendSparseNativeProgress(options.planPath, expected(), { phase: "native", cursor, nativeId }),
-					started: () => library.sparseNativeStarted(options.planPath, verified.prepared.planId),
+					started: () => {
+						const facts = stages?.isEntry ? {} : undefined;
+						try {
+							return library.sparseNativeStarted(options.planPath, verified.prepared.planId, facts);
+						} finally {
+							if (facts) stages?.entryJournal(facts);
+						}
+					},
 					pause: (final: boolean) => pause?.(final) ?? Promise.resolve(false),
 					// Live slices read the running cache; recovery (no pause port) keeps the full pass under its hold.
 					...(pause
