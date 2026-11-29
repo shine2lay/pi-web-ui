@@ -8,6 +8,12 @@ Installed HOME selects `temporary_native_baseline` before startup recovery, clai
 
 The owner gives up the new inbox priority/crash/replay guarantees. Existing native depth, hourly limits/exemptions, routing and pause rules remain. Replies must belong to the current HOME actor and an existing original. Missing depth/unknown causality refuses; original reply depth cannot reset through a fresh turn. Previously delivered unanswered wrappers verify the original native words and target rather than treating the wrapper as a new chain root.
 
+## Ordering-only HOME slice (Ops1126)
+
+The next bounded slice restores HOME selection order only: verified sender-task priority, source-time FIFO within priority, one actionable message per completed turn and at most twenty passive notes per packet. Native admission, delivery and replies remain the temporary baseline; the installed mode does not change. Helpers remain unavailable.
+
+Ordering is not authority and does not recover gen50. Claims, leases, effect intents, inbox retry/alarm accounting, crash recovery and cross-crash exactly-once/replay guarantees remain withdrawn. A native duplicate-reply refusal proves the existing original/reply linkage, not recovered transactional inbox receipts. Installation remains a separate lead-owned step after the source checks.
+
 ## Data and uncertainty retained
 
 Read-only canonical ledger pins remain attached to retention independently of disabled execution; absent/torn ledger fails pruning closed. Old request/reply rows and every observed ledger reference remain protected. Any original with a historical inbox effect intent remains query-only, including ambiguous outcomes. Native admission never settles, edits or acknowledges the old journal or ledger.
@@ -24,6 +30,7 @@ Native persistence uses file and directory flushes and exact readback. A save fa
 
 ## Checks and historical evidence
 
+- `tests/unit/inbox-native-ordering.test.ts`: ordering-only priority/FIFO, completed-turn packet bounds and retained native reply uniqueness without ledger/guard mutation.
 - `tests/unit/inbox-native-baseline.test.ts`: real producer crash -> degraded native host -> old/new and worker-origin replies; held old effect; identity/causality/control refusals; drift and planted save failure.
 - `tests/unit/inbox-native-policy.test.ts`: depth/hourly/exempt rules, original unanswered wrapper, racing reply uniqueness, fresh source reader and canonical pruning pins.
 - `tests/unit/inbox-prepared-maintenance.test.ts`: preserved historical priority-recovery success assertions, explicitly expected to fail; NOT native-baseline or restoration proof.
