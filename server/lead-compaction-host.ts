@@ -4,6 +4,7 @@ import { LeadAdmission, type FileAdmission } from "./lead-compaction-admission.j
 import type { Fence, LeadNativeHost, Prepared, Status, Ticket, VerifiedCommit } from "./lead-compaction-contract.js";
 import { appliedEntry, nativeDetails, syncNativeFile, validateDraft } from "./lead-compaction-native.js";
 import { fenceSession } from "./lead-compaction-session.js";
+import { formatHoldStages, HoldStageTimer } from "./lead-compaction-stages.js";
 
 /** §4n: one slice holds the file at most this long before the next pause point (Architecture ruling). */
 export const SLICE_HOLD_MS = 2_000;
@@ -14,6 +15,8 @@ export interface LeadSparseHostPorts {
 		session: AgentSession,
 		verified: VerifiedCommit,
 		pause?: (final: boolean) => Promise<boolean>,
+		/** Ops #1179: times the kernel's port calls per held slice (log only). */
+		stages?: HoldStageTimer,
 	): Promise<{ nativeEntryId: string; afterEstimate?: number }>;
 	findApplied(session: AgentSession, verified: VerifiedCommit): string | undefined;
 	/** §4n released pass: fill or extend the session's running prefix cache while the file is NOT held; returns ms. */
@@ -53,6 +56,7 @@ export class LeadCompactionHost implements LeadNativeHost {
 	private readonly owed = new Map<string, { verified: VerifiedCommit; nativeEntryId?: string }>();
 	private readonly spans = new Map<string, number>();
 	private readonly slices = new Map<string, number[]>();
+	private readonly stageTimers = new Map<string, HoldStageTimer>();
 	/** Time of released cache passes since the last application on the file, in ms (logged with the slice holds). */
 	private readonly warmed = new Map<string, number>();
 	/** Longest hold of one slice when nothing waits; a waiting send/open/append ends it at the next pause point. */
@@ -200,29 +204,41 @@ export class LeadCompactionHost implements LeadNativeHost {
 				this.owed.set(file.source, { verified });
 				const holds: number[] = [];
 				this.slices.set(file.source, holds);
+				const stages = new HoldStageTimer();
+				this.stageTimers.set(file.source, stages);
 				const rowsBefore = this.ports.sparse!.cacheRows(session).held;
 				this.admission.beginSlice(file, began);
 				try {
 					nativeEntryId = await this.admission.owned(file, async () => {
-						const result = await this.ports.sparse!.apply(session, verified, (final) =>
-							this.pauseSlice(file, session, holds, final),
+						const result = await this.ports.sparse!.apply(
+							session,
+							verified,
+							(final) => this.pauseSlice(file, session, holds, final, stages),
+							stages,
 						);
-						await syncNativeFile(file.source);
-						session.refreshContext();
+						await stages.time("hostFinish", async () => {
+							await syncNativeFile(file.source);
+							session.refreshContext();
+						});
 						afterEstimate = result.afterEstimate;
 						return result.nativeEntryId;
 					});
 					this.owed.set(file.source, { verified, nativeEntryId });
 					this.ports.invalidate(session);
 				} finally {
-					if (file.slice) holds.push(performance.now() - file.slice.since);
+					if (file.slice) {
+						const held = performance.now() - file.slice.since;
+						holds.push(held);
+						stages.endSlice(held);
+					}
 					this.admission.endSlices(file);
 					this.spans.set(file.source, performance.now() - began);
 					console.log(
 						`[lead-compaction] sparse ${verified.prepared.planId} slices=${holds.length} ` +
 							`maxHoldMs=${Math.round(Math.max(0, ...holds))} holdsMs=${holds.map(Math.round).join(",")} ` +
 							`releasedPassMs=${Math.round(this.warmed.get(file.source) ?? 0)} ` +
-							`heldRows=${this.ports.sparse!.cacheRows(session).held - rowsBefore}`,
+							`heldRows=${this.ports.sparse!.cacheRows(session).held - rowsBefore}` +
+							formatHoldStages(stages),
 					);
 					this.warmed.delete(file.source);
 				}
@@ -367,12 +383,14 @@ export class LeadCompactionHost implements LeadNativeHost {
 		session: AgentSession,
 		holds: number[],
 		final: boolean,
+		stages: HoldStageTimer,
 	): Promise<boolean> {
 		const slice = file.slice;
 		if (!slice) throw new Error("slice-not-owned");
 		const held = performance.now() - slice.since;
 		if (!final && held < this.sliceHoldMs && !this.admission.contended(file)) return false;
 		holds.push(held);
+		stages.endSlice(held);
 		this.admission.pauseSlice(file);
 		const busy = () =>
 			!session.isIdle || session.isStreaming || session.pendingMessageCount || this.ports.busy(session);
@@ -396,5 +414,9 @@ export class LeadCompactionHost implements LeadNativeHost {
 	/** §4n: hold of each slice of the last live sparse application on this file, in ms. */
 	sliceHoldMilliseconds(source: string): readonly number[] | undefined {
 		return this.slices.get(source);
+	}
+	/** Ops #1179: where the held time of the last live sparse application on this file went. */
+	holdStages(source: string): HoldStageTimer | undefined {
+		return this.stageTimers.get(source);
 	}
 }

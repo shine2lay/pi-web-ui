@@ -1,4 +1,5 @@
-import { test, expect } from "vitest";
+import { test, expect, vi } from "vitest";
+import { HOLD_STAGES, otherMs } from "../../server/lead-compaction-stages.js";
 import { mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { userInfo } from "node:os";
@@ -445,6 +446,71 @@ test("§4n a refused sync append ends the slice at the next pause point, even fa
 		expect(fileText(h.source)).not.toContain("refused-sync");
 		console.log(`[1179] refusal -> release ${releasedAfterMs!.toFixed(1)} ms`);
 	} finally {
+		await h.closeAll();
+	}
+}, 30000);
+test("the slice log line says where each hold went: stage counts are exact and every slice reconciles to its hold (Ops #1179)", async () => {
+	const h = await setup((library) => ({
+		...library,
+		applySparseNative: (app, port) =>
+			library.applySparseNative(app, {
+				...port,
+				// Slow disk outside every timed port: this time must show up as `other`, never vanish.
+				sync: async () => {
+					await new Promise((resolve) => setTimeout(resolve, 60));
+					await (port.sync as () => Promise<void>)();
+				},
+			}),
+	}));
+	const logged: string[] = [];
+	const log = vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => {
+		logged.push(String(args[0]));
+	});
+	try {
+		h.host.sliceHoldMs = 150;
+		const prepared = await h.executor.prepare(h.host.captureFence(h.session.sessionId));
+		const ticket = await h.executor.resume(prepared.planId, prepared.planHash);
+		h.session.getContextUsage = () => undefined;
+		const linesBefore = readFileSync(h.source, "utf8").trimEnd().split("\n").length;
+		expect((await h.host.tryApply(ticket)).state).toBe("applied");
+		const added = readFileSync(h.source, "utf8").trimEnd().split("\n").length - linesBefore;
+		const holds = h.host.sliceHoldMilliseconds(h.source)!;
+		expect(holds.length).toBeGreaterThan(2);
+		const { entry, mid, finish } = h.host.holdStages(h.source)!.phases();
+		// Each phase is exactly its slices' hold; what the labels miss is `other`, never negative.
+		expect([entry!.holdMs, mid!.holdMs, finish!.holdMs]).toEqual([
+			holds[0],
+			holds.slice(1, -1).reduce((a, b) => a + b, 0),
+			holds.at(-1),
+		]);
+		expect(mid!.slices).toBe(holds.length - 2);
+		for (const phase of [entry!, mid!, finish!]) {
+			const labelled = HOLD_STAGES.reduce((sum, s) => sum + (phase.stages[s]?.sumMs ?? 0), 0);
+			expect(labelled).toBeLessThanOrEqual(phase.holdMs);
+			expect(otherMs(phase)).toBeCloseTo(phase.holdMs - labelled, 6);
+		}
+		// The slow disk sits outside every label, so it lands in `other` of the slices that synced.
+		expect(otherMs(entry!)).toBeGreaterThanOrEqual(60);
+		// One prefix check at entry and one at finish; none between.
+		expect([entry!.stages.prefix?.count, mid!.stages.prefix, finish!.stages.prefix?.count]).toEqual([1, undefined, 1]);
+		expect(finish!.stages.hostFinish?.count).toBe(1);
+		expect(entry!.stages.hostFinish).toBeUndefined();
+		// Every row the application wrote went through the timed append port, and every native record through progress.
+		const sum = (s: "append" | "progress") =>
+			[entry!, mid!, finish!].reduce((n, p) => n + (p.stages[s]?.count ?? 0), 0);
+		expect(sum("append")).toBe(added);
+		const nativeRecords = readFileSync(h.config.planPath, "utf8")
+			.trim()
+			.split("\n")
+			.map((line) => JSON.parse(line))
+			.filter((r) => r.kind === "sparse-progress" && r.phase === "native").length;
+		expect(sum("progress")).toBe(nativeRecords);
+		// The one log line carries all three phases, as count/sum/max per constant label.
+		const line = logged.find((l) => l.startsWith(`[lead-compaction] sparse ${prepared.planId} `))!;
+		expect(line).toMatch(/ stages\.entry=hold:\d+,prefix:1\/\d+\/\d+,.*,other:-?\d+ stages\.mid=hold:\d+,slices:\d+,/);
+		expect(line).toMatch(/ stages\.finish=hold:\d+,prefix:1\/\d+\/\d+,.*hostFinish:1\/\d+\/\d+,other:-?\d+$/);
+	} finally {
+		log.mockRestore();
 		await h.closeAll();
 	}
 }, 30000);
