@@ -62,7 +62,7 @@ import { openRollbackDialog } from "../rollback-state";
 import { BUILTIN_UI_ITEMS, type UiSlotEntry } from "../ui-slots";
 import { appSend } from "../app-globals";
 import { parseActionSuggestions } from "../action-suggestions";
-import { messageRoleLabel, messageSender } from "../message-role-label";
+import { machineOriginOf, messageRoleLabel, messageSender } from "../message-role-label";
 
 /** 编辑重问编辑器里直接拖入/粘贴文件的上限（与服务端 MAX_UPLOAD_BYTES 一致）。 */
 const MAX_EDIT_UPLOAD_BYTES = 20 * 1024 * 1024;
@@ -374,6 +374,9 @@ export const Message = memo(function Message({
 	// by the reader (kept while the page is open), while the in-chat search is open (its words must be in
 	// the page to be found), or when it was just expanded from an old-message row.
 	const roleMsg = roleMessageViewOf(message, userText) ?? undefined;
+	// not-you-notices: a user message the app or a script wrote reads as a plain note (msg-custom look), not the
+	// owner's bubble; its header names the source (message-role-label.ts). Role messages keep their own path.
+	const machine = roleMsg ? null : machineOriginOf(message);
 	const roleOpened = useRoleMessageOpen(roleMsg ? message.id : null);
 	const roleFoldable = !!roleMsg && !searchActive && !onCollapse;
 	const roleFolded = roleFoldable && !roleOpened;
@@ -1064,10 +1067,11 @@ export const Message = memo(function Message({
 	return (
 		<div
 			ref={cardRef}
-			className={`msg msg-${message.role}${isGoalReview ? " msg-goal-review" : ""}${
+			className={`msg ${machine ? "msg-custom msg-machine" : `msg-${message.role}`}${isGoalReview ? " msg-goal-review" : ""}${
 				headActionsNode ? " msg-head-actions" : ""
 			}${exportSelected ? " msg-export-selected" : ""}`}
 			data-role={message.role}
+			data-origin={machine ?? undefined}
 			data-msg-id={message.id}
 			onContextMenu={onMsgContextMenu}
 		>

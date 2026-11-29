@@ -7720,6 +7720,12 @@ body:not(.has-wallpaper)::after {
 	color: var(--amber-fg);
 }
 
+/* not-you-notices (Shine 2026-11-28): a user message the app or a script wrote (msg-custom msg-machine) is a
+   plain note in muted text, not the owner's bubble. */
+.msg-machine .msg-body .msg-text {
+	color: var(--text-dim);
+}
+
 /* sent-by (Ops #972, #1052): a sender's name in place of "You" (only that label carries a login title);
    names run up to 80 characters, so a long one is cut short. */
 .msg-role[title],
@@ -10463,7 +10469,8 @@ div.chead[role="button"]:focus-visible,
    read (top of viewport) is highlighted; clicking it flashes that question. */
 /* 用户消息不显示问题编号药丸（右侧问题导航条保留跳转功能），
  * 时间回到该行最右，和其他消息一致。 */
-.msg-user .qn-tag {
+.msg-user .qn-tag,
+.msg-machine .qn-tag {
 	display: none;
 }
 .qn-tag {

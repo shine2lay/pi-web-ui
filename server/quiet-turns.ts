@@ -14,7 +14,10 @@
  * No Node imports: the page bundles it (web/src/quiet-turns.ts), the server uses it for notifications,
  * unread marks and the digests of turns before the page's window (server/agent-service.ts).
  */
+import { messageSourceOf, STALL_CHECK_PREFIX } from "./message-origin.js";
 import type { UiQuietKind, UiQuietRun, UiQuietSent } from "./protocol.js";
+
+export { STALL_CHECK_PREFIX };
 
 export type QuietKind = UiQuietKind;
 export type QuietSent = UiQuietSent;
@@ -95,8 +98,6 @@ export interface QuietLead {
 	visible: boolean;
 }
 
-/** What a stall-check poke starts with (#87's stall_poke sends it as a role message). */
-export const STALL_CHECK_PREFIX = "[Stall check] ";
 /** The words a forOwner reply's hint line carries (server/role-messages.ts roleMessageHint). */
 export const FOR_OWNER_HINT = "This answers a question you asked for the owner";
 
@@ -127,14 +128,22 @@ export function starterOf(m: QuietMsg): Starter {
 	if (m.role === "bashExecution") return "visible";
 	if (m.role !== "user") return "neutral";
 	const text = m.text ?? "";
-	if (text.startsWith("[Role message ")) return roleStarter(text, m.stamp);
-	if (text.startsWith("[Board order bp-")) return { kind: "board-order" };
-	if (text.startsWith("[Queue] ")) return QUEUE_WAKE.test(text) ? { kind: "queue-wake" } : "visible";
-	// server/index.ts and agent-service.ts chatFromScheduler deliver a wake-up as "[Scheduled task <name>] <prompt>";
-	// older builds wrote "[定时任务".
-	if (text.startsWith("[Scheduled task") || text.startsWith("[定时任务")) return { kind: "scheduled" };
-	if (text.startsWith("(System") || text.startsWith("（系统")) return "neutral";
-	return "visible";
+	// The heads are message-origin.ts's list. Kept as before: a retried unanswered role message, a [Board]
+	// note, a stall check and a restart notice sent as a user message start a visible turn.
+	switch (messageSourceOf(text)) {
+		case "role-message":
+			return roleStarter(text, m.stamp);
+		case "board-order":
+			return { kind: "board-order" };
+		case "queue":
+			return QUEUE_WAKE.test(text) ? { kind: "queue-wake" } : "visible";
+		case "scheduled":
+			return { kind: "scheduled" };
+		case "system":
+			return "neutral";
+		default:
+			return "visible";
+	}
 }
 
 function roleStarter(text: string, stamp: QuietStamp | null | undefined): Starter {
@@ -437,7 +446,7 @@ export function quietMsgOfAgent(raw: unknown, stampOf?: (m: unknown) => QuietSta
 	const role = typeof m.role === "string" ? m.role : "";
 	if (role === "user" || role === "custom") {
 		const text = textOfContent(m.content);
-		const stamp = text.startsWith("[Role message ") && stampOf ? stampOf(raw) : undefined;
+		const stamp = messageSourceOf(text) === "role-message" && stampOf ? stampOf(raw) : undefined;
 		return {
 			role,
 			...(typeof m.customType === "string" ? { customType: m.customType } : {}),

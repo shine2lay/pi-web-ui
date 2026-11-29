@@ -54,7 +54,7 @@ import {
 } from "../quiet-turns";
 import { isRoleMessageOpen, NoticeTurnRow, RoleMessageRow, useRoleMessageOpenVersion } from "./RoleMessageRow";
 import { roleMessageViewOf } from "../role-message-text";
-import { queueReportFold } from "../queue-report-fold";
+import { defaultFoldLine } from "../default-fold";
 import {
 	earlierPageGeneration,
 	hasEarlierMessages,
@@ -734,9 +734,10 @@ export function MessageList({
 	// The queue's reports (its notes and "[Queue] …" cards) show as one folded row wherever they are, until
 	// clicked; then they stay open like any expanded row (the same `expanded` set). A task's plan and the
 	// owner's messages stay open. Display only: the transcript and what the model reads don't change.
+	// not-you-notices: terminal-bash-done notes fold the same way (default-fold.ts).
 	const queueFolds = useMemo(() => {
 		const s = new Set<string>();
-		for (const m of state.messages) if (queueReportFold(m) !== null) s.add(m.id);
+		for (const m of state.messages) if (defaultFoldLine(m) !== null) s.add(m.id);
 		return s;
 	}, [state.messages]);
 	/** 这条消息画成摘要行（超出最近 KEEP_RECENT 条的旧消息，上游省渲染的手段，点了才展开）。
@@ -931,7 +932,7 @@ export function MessageList({
 				msgs = [...d.head, ...d.answers, ...d.after];
 			}
 			for (const m of msgs) {
-				if (queueReportFold(m) !== null && !searchOpen && !expanded.has(m.id)) continue;
+				if (defaultFoldLine(m) !== null && !searchOpen && !expanded.has(m.id)) continue;
 				out.push(m);
 			}
 		}
@@ -1686,7 +1687,7 @@ export function MessageList({
 	const renderDigestMessage = (m: UiMessage) => {
 		// queue-fold: a queue report above the loaded messages folds the same way, except while the search bar
 		// is open (the search's folded index holds only the loaded messages, so it couldn't find its words).
-		const queueReport = queueReportFold(m) !== null;
+		const queueReport = defaultFoldLine(m) !== null;
 		if (queueReport && !searchOpen && !expanded.has(m.id))
 			return <CollapsedMessage key={m.id} message={m} onExpand={expand} />;
 		const qIdx = m.role === "user" ? qnIndex.get(m.id) : undefined;

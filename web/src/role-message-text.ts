@@ -7,6 +7,7 @@
  *
  * Pure and dependency-free, so tests/unit can import it.
  */
+import { messageSourceOf } from "../../server/message-origin.js";
 
 /** board (task #76): "board" is a role chat's turn-start note about new posts on the roles' board (a
  *  custom message "board"); "board-order" is an order the board sent to the chat directly (a steer into a
@@ -99,7 +100,7 @@ function headAndRest(text: string): { head: string; rest: string } {
 
 /** board: an order the board sent to a chat directly, or null when the first line isn't its header. */
 export function parseBoardOrderText(text: string): ParsedRoleMessage | null {
-	if (!text.startsWith("[Board order bp-")) return null;
+	if (messageSourceOf(text) !== "board-order") return null;
 	const { head, rest: all } = headAndRest(text);
 	const m = BOARD_ORDER_RE.exec(head);
 	if (!m) return null;
@@ -124,7 +125,7 @@ export function parseBoardOrderText(text: string): ParsedRoleMessage | null {
 
 /** board: a role chat's turn-start note ("[Board] 2 new posts" and the posts), or null. */
 export function parseBoardNoteText(text: string): ParsedRoleMessage | null {
-	if (!text.startsWith("[Board] ")) return null;
+	if (messageSourceOf(text) !== "board-note") return null;
 	const { head, rest } = headAndRest(text);
 	const m = BOARD_NOTE_RE.exec(head);
 	if (!m) return null;

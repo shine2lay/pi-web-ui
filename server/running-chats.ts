@@ -38,6 +38,7 @@ import {
 	unlinkSync,
 	writeFileSync,
 } from "node:fs";
+import { CARRY_ON_PREFIX } from "./message-origin.js";
 import { isOwnerInputTime } from "./owner-input-time.js";
 import type { UiTaskRequesterInput } from "./protocol.js";
 import { requesterOf, type RequesterTurn } from "./queue-requester.js";
@@ -46,8 +47,8 @@ import { type CarriedRoleTurn, isOwnerQuestionSendId, ownerQuestionSendIdsOf } f
 export const RUNNING_CHATS_FILE = "running-chats.json";
 /** Written by pi-web-deploy just before it restarts the service: { reason, at }. */
 export const RESTART_REASON_FILE = "restart-reason.json";
-/** Every carry-on note starts with this (pi-queue keys on it to pick its queue back up). */
-export const CARRY_ON_PREFIX = "pi-web-ui restarted at";
+/** Every carry-on note starts with this (pi-queue keys on it to pick its queue back up; message-origin.ts). */
+export { CARRY_ON_PREFIX };
 /** The crash cut-off that gets a notice instead of a note (the 3rd without a turn finishing in between). */
 export const LOOP_GUARD_CUTOFFS = 3;
 /**
