@@ -4,15 +4,17 @@ Ops1161. Shine approved Option A (Build temporary restoration); original recover
 
 ## Explicit operating-mode change
 
-Installed HOME selects `temporary_native_baseline` before startup recovery, claims, effects, priority selection or retry continuations. Registered tools retain their raw argument, identity, QA and peer checks, then use existing guard/native admission. No inbox effect catches an unknown result and retries natively. Helpers and advanced approval/grant controls remain unavailable.
+Installed HOME selects `temporary_native_baseline` before startup recovery, claims, effects or retry continuations. Advisory priority selection is separate and journal-free. Registered tools retain their raw argument, identity, QA and peer checks, then use existing guard/native admission. No inbox effect catches an unknown result and retries natively. Helpers and advanced approval/grant controls remain unavailable.
 
 The owner gives up the new inbox priority/crash/replay guarantees. Existing native depth, hourly limits/exemptions, routing and pause rules remain. Replies must belong to the current HOME actor and an existing original. Missing depth/unknown causality refuses; original reply depth cannot reset through a fresh turn. Previously delivered unanswered wrappers verify the original native words and target rather than treating the wrapper as a new chain root.
 
 ## Ordering-only HOME slice (Ops1126)
 
-The next bounded slice restores HOME selection order only: verified sender-task priority, source-time FIFO within priority, one actionable message per completed turn and at most twenty passive notes per packet. Native admission, delivery and replies remain the temporary baseline; the installed mode does not change. Helpers remain unavailable.
+The ordering-only slice restores HOME selection order only: verified sender-task priority, source-time FIFO within priority, one actionable message per completed turn and at most twenty passive notes per packet. Native admission, delivery and replies remain the temporary baseline; the installed mode does not change. Helpers remain unavailable.
 
-Ordering is not authority and does not recover gen50. Claims, leases, effect intents, inbox retry/alarm accounting, crash recovery and cross-crash exactly-once/replay guarantees remain withdrawn. A native duplicate-reply refusal proves the existing original/reply linkage, not recovered transactional inbox receipts. Installation remains a separate lead-owned step after the source checks.
+Ordering reads only native source rows and verified sender-task metadata. It reuses the journal-free classification/45-minute P2 aging and shared comparator; it deliberately omits journal-derived `needs_home` promotion, attempts and leases. Unknown sender metadata takes the existing P2 fallback; unplaceable ids stay at the end in their native order. Ordering errors are logged and preserve native order, never refusal or dropped delivery.
+
+Native packet restart tests discard buffered memory and reopen the native source reader: remaining actionables deliver once, and an aborted turn consumes none. No inbox journal protocol is used to close this boundary. Ordering is not authority and does not recover gen50. Claims, leases, effect intents, inbox retry/alarm accounting, crash recovery and cross-crash exactly-once/replay guarantees remain withdrawn. A native duplicate-reply refusal proves the existing original/reply linkage, not recovered transactional inbox receipts. Installation remains a separate lead-owned step after the source checks.
 
 ## Data and uncertainty retained
 
@@ -31,6 +33,8 @@ Native persistence uses file and directory flushes and exact readback. A save fa
 ## Checks and historical evidence
 
 - `tests/unit/inbox-native-ordering.test.ts`: ordering-only priority/FIFO, completed-turn packet bounds and retained native reply uniqueness without ledger/guard mutation.
+- `tests/unit/inbox-native-ordering-readonly.test.ts`: source-only permutation, unknown id/metadata, no ledger/guard reads or writes, native fallback and projection parity.
+- `tests/unit/inbox-native-ordering-restart.test.ts`: fresh boundary/source-reader restart preserves three buffered requests once; aborted turn consumes none.
 - `tests/unit/inbox-native-baseline.test.ts`: real producer crash -> degraded native host -> old/new and worker-origin replies; held old effect; identity/causality/control refusals; drift and planted save failure.
 - `tests/unit/inbox-native-policy.test.ts`: depth/hourly/exempt rules, original unanswered wrapper, racing reply uniqueness, fresh source reader and canonical pruning pins.
 - `tests/unit/inbox-prepared-maintenance.test.ts`: preserved historical priority-recovery success assertions, explicitly expected to fail; NOT native-baseline or restoration proof.

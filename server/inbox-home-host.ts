@@ -8,7 +8,7 @@ import {
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { inheritInboxRoot, nativeInboxRoot, type NativeRoot } from "./inbox-native-dispatch.js";
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
-import { InboxRuntime, type InboxClaim, type InboxRuntimePorts } from "./inbox-runtime.js";
+import { InboxRuntime, compareInboxPriority, type InboxClaim, type InboxRuntimePorts } from "./inbox-runtime.js";
 import { installRoleMailBoundary } from "./role-mail-boundary.js";
 import { ownTaskOf } from "./own-task.js";
 import { taskQueueAll } from "./task-queue.js";
@@ -19,7 +19,7 @@ import {
 	type RoleMessageSender,
 	type RoleMessageSendInput,
 } from "./role-messages.js";
-import { readHomeMessages } from "./inbox-home-reader.js";
+import { homePriority, readHomeMessages } from "./inbox-home-reader.js";
 import { samePath } from "./identities.js";
 import type { RoleMessageGuardSendResult } from "./role-message-guard-host.js";
 
@@ -35,7 +35,16 @@ export class InboxHomeHost {
 	static retentionPinsFor(ledgerFile: string): ReadonlySet<string> {
 		return nativeBaselinePins(ledgerFile);
 	}
-	readonly runtime: InboxRuntime;
+	private runtimeInstance: InboxRuntime | undefined;
+	get runtime(): InboxRuntime {
+		if (this.mode === "temporary_native_baseline") throw new Error("Native ordering cannot enter inbox runtime");
+		return (this.runtimeInstance ??= new InboxRuntime({ ...this.ports, senderTask: (file) => this.senderTask(file) }));
+	}
+	private senderTask(file: string) {
+		const value = this.metadata.get(file);
+		if (!this.metadata.has(file) || value instanceof Error) throw new Error("E_RPI_UNKNOWN: sender metadata");
+		return value;
+	}
 	private metadata = new Map<string, ReturnType<NonNullable<InboxRuntimePorts["senderTask"]>> | Error>();
 	private active = new Map<string, InboxClaim>();
 	private roots = new Map<string, NativeRoot>();
@@ -74,14 +83,7 @@ export class InboxHomeHost {
 		this.baseline = new NativeInboxBaseline(ports, homes);
 		if (mode === "temporary_native_baseline")
 			ports.messages.registerNativeAdmission((sender, input) => this.baseline.refusal(sender, input));
-		this.runtime = new InboxRuntime({
-			...ports,
-			senderTask: (file) => {
-				const value = this.metadata.get(file);
-				if (!this.metadata.has(file) || value instanceof Error) throw new Error("E_RPI_UNKNOWN: sender metadata");
-				return value;
-			},
-		});
+		if (mode === "priority") void this.runtime;
 	}
 	role(file: string | undefined): string | undefined {
 		return file ? this.homes().find((h) => h.homeChat && samePath(h.homeChat, file))?.id : undefined;
@@ -108,7 +110,46 @@ export class InboxHomeHost {
 			}),
 		);
 	}
+	private nativeRanks(role: string, records: RoleMessageRecord[]): Map<string, number> {
+		const ports = { now: this.ports.now, senderTask: (file: string) => this.senderTask(file) };
+		const ranked = records
+			.filter((r) => r.to.role === role && !r.peer)
+			.map((r) => ({
+				id: r.id,
+				key: `rm:${r.id}`,
+				at: r.at,
+				...homePriority(r, records, ports),
+			}))
+			.sort(compareInboxPriority);
+		return new Map(ranked.map((r, index) => [r.id, index]));
+	}
 	async orderWaiting(records: readonly RoleMessageRecord[]): Promise<readonly RoleMessageRecord[]> {
+		if (this.mode === "temporary_native_baseline") {
+			try {
+				await this.refresh();
+				const source = readHomeMessages(this.ports.roleMessagesFile);
+				const result = [...records];
+				for (const home of this.homes()) {
+					if (!home.homeChat) continue;
+					const ranks = this.nativeRanks(home.id, source);
+					const slots = records.flatMap((r, i) =>
+						!r.peer && r.kind !== "reply" && r.to.role === home.id && (!r.target || samePath(r.target, home.homeChat!))
+							? [i]
+							: [],
+					);
+					const ordered = slots
+						.map((i) => records[i])
+						.sort((a, b) => (ranks.get(a.id) ?? Infinity) - (ranks.get(b.id) ?? Infinity));
+					slots.forEach((slot, i) => {
+						result[slot] = ordered[i];
+					});
+				}
+				return result;
+			} catch (error) {
+				console.error("HOME advisory ordering unavailable; native order retained", error);
+				return records;
+			}
+		}
 		if (!this.ready || this.ports.guard.state.status !== "ready") return records;
 		await this.refresh();
 		await this.runtime.recover(false);
@@ -146,7 +187,18 @@ export class InboxHomeHost {
 		return pins;
 	}
 	async select(file: string, rows: readonly { id: string; passive: boolean }[]): Promise<string[]> {
-		if (this.mode === "temporary_native_baseline") return rows.map((r) => r.id);
+		if (this.mode === "temporary_native_baseline") {
+			try {
+				const role = this.role(file);
+				if (!role) return rows.map((r) => r.id);
+				await this.refresh();
+				const ranks = this.nativeRanks(role, readHomeMessages(this.ports.roleMessagesFile));
+				return [...rows].sort((a, b) => (ranks.get(a.id) ?? Infinity) - (ranks.get(b.id) ?? Infinity)).map((r) => r.id);
+			} catch (error) {
+				console.error("HOME advisory selection unavailable; native order retained", error);
+				return rows.map((r) => r.id);
+			}
+		}
 		const role = this.role(file);
 		if (!role) return rows.map((r) => r.id);
 		await this.refresh();
@@ -170,7 +222,7 @@ export class InboxHomeHost {
 		session?: AgentSession,
 		message?: AgentMessage,
 	): Promise<void> {
-		if (!this.ready || this.ports.guard.state.status !== "ready") return;
+		if (this.mode === "temporary_native_baseline" || !this.ready || this.ports.guard.state.status !== "ready") return;
 		const role = this.role(file);
 		if (!role) return;
 		await this.refresh();
@@ -327,7 +379,7 @@ export function initializeInboxHome(
 export function installHomeInboxBoundary(session: AgentSession): void {
 	const file = () => session.sessionFile ?? undefined;
 	installRoleMailBoundary(session, {
-		legacy: () => service?.mode === "temporary_native_baseline" || !service?.role(file()),
+		legacy: () => !service?.role(file()),
 		select: (rows) => (service && file() ? service.select(file()!, rows) : Promise.resolve(rows.map((r) => r.id))),
 		landed: (id, message) => (service && file() ? service.landed(file()!, id, session, message) : Promise.resolve()),
 		ended: (outcome) => (service && file() ? service.ended(file()!, outcome, session) : Promise.resolve()),
