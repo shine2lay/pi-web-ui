@@ -6,7 +6,11 @@ import { pathToFileURL } from "node:url";
 import { createHash } from "node:crypto";
 import { AsyncResource } from "node:async_hooks";
 import { nativeFixture } from "../helpers/lead-compaction-fixture.js";
-import { createSparseHostPorts, type SparseLibrary } from "../../server/lead-compaction-sparse.js";
+import {
+	createSparseHostPorts,
+	type SparseLibrary,
+	type SparsePrefixCacheLike,
+} from "../../server/lead-compaction-sparse.js";
 import { LeadCompactionHost, type LeadHostPorts } from "../../server/lead-compaction-host.js";
 import { createLeadChecks } from "../../server/lead-compaction-checks.js";
 import {
@@ -239,6 +243,81 @@ test("§4n with nothing waiting a slice ends after its hold bound and the applic
 			.map((r) => r.cursor);
 		expect(cursors).toEqual([...cursors].sort((a, b) => a - b));
 		expect(new Set(cursors).size).toBe(cursors.length);
+	} finally {
+		await h.closeAll();
+	}
+}, 30000);
+test("§4n entry and finish read the running cache: rows digested under the hold are only the growth, not the prefix", async () => {
+	const logs: string[] = [];
+	const log = console.log;
+	console.log = (...args: unknown[]) => void logs.push(String(args[0]));
+	let cacheReads = 0;
+	const h = await setup((library) => ({
+		...library,
+		SparsePrefixCache: class extends library.SparsePrefixCache {
+			digests(...args: Parameters<SparsePrefixCacheLike["digests"]>) {
+				if (args[2].length) cacheReads++;
+				return super.digests(...args);
+			}
+		},
+	}));
+	try {
+		const prefixRows = h.session.sessionManager.getBranch().length;
+		const prepared = await h.executor.prepare(h.host.captureFence(h.session.sessionId));
+		const ticket = await h.executor.resume(prepared.planId, prepared.planHash);
+		h.session.getContextUsage = () => undefined;
+		expect((await h.host.tryApply(ticket)).state).toBe("applied");
+		const line = logs.find((l) => l.startsWith("[lead-compaction] sparse "))!;
+		const heldRows = Number(/heldRows=(\d+)/.exec(line)![1]);
+		// The released passes digested the prefix; the holds only what the application itself appended since.
+		expect(heldRows).toBeLessThan(prefixRows);
+		// Entry, the finish slice's first check and the finish inspect read the cache (a kernel that skipped it would
+		// digest the whole prefix unseen).
+		expect(cacheReads).toBe(3);
+		expect(line).toMatch(/releasedPassMs=\d+/);
+		expect(h.native.pendingSparseApplications(h.session.sessionManager.getBranch())).toEqual([]);
+	} finally {
+		console.log = log;
+		await h.closeAll();
+	}
+}, 30000);
+test("§4n the released pass covers the plan's frozen prefix when the chat grew after planning", async () => {
+	const h = await setup();
+	try {
+		const prepared = await h.executor.prepare(h.host.captureFence(h.session.sessionId));
+		// Ordinary growth after planning: the frozen native prefix is now shorter than the branch.
+		h.session.sessionManager.appendMessage({ role: "user", content: "after planning", timestamp: 3 });
+		const ticket = await h.executor.resume(prepared.planId, prepared.planHash);
+		h.session.getContextUsage = () => undefined;
+		const result = await h.host.tryApply(ticket);
+		expect(result.state).toBe("applied");
+	} finally {
+		await h.closeAll();
+	}
+}, 30000);
+test("§4n a void cache ends the hold before anything is written: no marker, no journal record, never a recovery hold", async () => {
+	const h = await setup((library) => ({
+		...library,
+		SparsePrefixCache: class extends library.SparsePrefixCache {
+			digests() {
+				return undefined;
+			}
+		},
+	}));
+	try {
+		const prepared = await h.executor.prepare(h.host.captureFence(h.session.sessionId));
+		const ticket = await h.executor.resume(prepared.planId, prepared.planHash);
+		const bytes = readFileSync(h.source),
+			journal = readFileSync(h.config.planPath, "utf8");
+		const result = await h.host.tryApply(ticket);
+		expect(result).toMatchObject({ state: "waiting_busy", errorCode: "prefix-cache-void" });
+		expect(readFileSync(h.source).equals(bytes)).toBe(true);
+		expect(readFileSync(h.config.planPath, "utf8")).toBe(journal);
+		const file = h.host.admission.file(h.source);
+		expect([file.locked, file.recovery, file.applying]).toEqual([false, false, false]);
+		// The chat stays usable: a send goes straight in.
+		await h.session.prompt("owner send after a void cache");
+		expect(h.handledInputs()).toBe(1);
 	} finally {
 		await h.closeAll();
 	}

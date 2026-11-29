@@ -235,6 +235,19 @@ operations, provider view valid at every one; slices held 2,007-2,190 ms, the la
 3,134 ms, longest event-loop block 330 ms, 544 lines appended. Undo: `pi-web-deploy rollback` to
 build A (it reads everything build B writes), never earlier.
 
+### Entry and finish inside the bound (Ops #1179, B+cache)
+
+Live on build B (Ops home, 322 MB) the entry slice held 9,083 ms and the finish slice 7,245 ms: both
+re-digested the whole branch under the hold. Now each live session object keeps a running prefix digest
+in memory (OpenViking `SparsePrefixCache`, Architecture ruling rm-70fe4fb5). A released pass fills it
+before the file is taken (in `tryApply`, with the plan's frozen prefix length) and extends it at every
+pause; under the hold only the rows after it are digested. A void cache (new session object, manager or
+generation, or the cached rows changed) ends the hold before any write or journal record, state
+`waiting_busy` / `prefix-cache-void`, never a conflict or a recovery hold; the next check runs the
+released pass again. Recovery and the cold worker keep the full pass. The slice log line adds
+`releasedPassMs` and `heldRows`. Copy bench (318 MB, 542 steps): entry 2,006 -> 761 ms, finish slice
+1,772 -> 712 ms, rows digested under the hold 2. Undo: rollback to the previous build B carrier.
+
 ## Paired release and rollback
 
 Install the web orchestration and paired OpenViking executor/configuration/removal together

@@ -16,6 +16,10 @@ export interface LeadSparseHostPorts {
 		pause?: (final: boolean) => Promise<boolean>,
 	): Promise<{ nativeEntryId: string; afterEstimate?: number }>;
 	findApplied(session: AgentSession, verified: VerifiedCommit): string | undefined;
+	/** §4n released pass: fill or extend the session's running prefix cache while the file is NOT held; returns ms. */
+	warm(session: AgentSession, verified?: VerifiedCommit): Promise<number>;
+	/** Rows the session's cache digested under holds and in released passes so far. */
+	cacheRows(session: AgentSession): { held: number; released: number };
 }
 export interface LeadHostPorts {
 	sparse?: LeadSparseHostPorts;
@@ -49,6 +53,8 @@ export class LeadCompactionHost implements LeadNativeHost {
 	private readonly owed = new Map<string, { verified: VerifiedCommit; nativeEntryId?: string }>();
 	private readonly spans = new Map<string, number>();
 	private readonly slices = new Map<string, number[]>();
+	/** Time of released cache passes since the last application on the file, in ms (logged with the slice holds). */
+	private readonly warmed = new Map<string, number>();
 	/** Longest hold of one slice when nothing waits; a waiting send/open/append ends it at the next pause point. */
 	sliceHoldMs = SLICE_HOLD_MS;
 	constructor(
@@ -85,6 +91,19 @@ export class LeadCompactionHost implements LeadNativeHost {
 	}
 	attach(session: AgentSession): void {
 		fenceSession(session, this.admission);
+	}
+	/** §4n entry and finish inside the bound: the released pass, run before a check prepares (so the fence it captures
+	 * is not staled by the pass) and at every pause. Never while the file is held; a failure only leaves the cache void,
+	 * which the held check reports as prefix-cache-void with nothing written. */
+	async warm(sessionId: string, verified?: VerifiedCommit): Promise<void> {
+		try {
+			const file = this.admission.file(this.captureFence(sessionId).source);
+			if (!this.ports.sparse || !file.session || file.locked) return;
+			const ms = await this.ports.sparse.warm(file.session, verified);
+			this.warmed.set(file.source, (this.warmed.get(file.source) ?? 0) + ms);
+		} catch {
+			/* void cache: the held check ends its hold with no write */
+		}
 	}
 	captureFence(sessionId: string): Fence {
 		const home = this.ports.resolveHome(sessionId);
@@ -148,6 +167,8 @@ export class LeadCompactionHost implements LeadNativeHost {
 		const verified = this.tickets.get(ticket);
 		if (!verified) return { sessionId: "", state: "blocked", errorCode: "invalid-ticket" };
 		this.tickets.delete(ticket);
+		// §4n: the released prefix-cache pass runs before the hold (it writes nothing, so the fence stays the same).
+		if (verified.prepared.strategy === "sparse") await this.warm(verified.fence.sessionId, verified);
 		let file: FileAdmission;
 		try {
 			if (!sameFence(verified.fence, this.captureFence(verified.fence.sessionId)))
@@ -179,6 +200,7 @@ export class LeadCompactionHost implements LeadNativeHost {
 				this.owed.set(file.source, { verified });
 				const holds: number[] = [];
 				this.slices.set(file.source, holds);
+				const rowsBefore = this.ports.sparse!.cacheRows(session).held;
 				this.admission.beginSlice(file, began);
 				try {
 					nativeEntryId = await this.admission.owned(file, async () => {
@@ -198,8 +220,11 @@ export class LeadCompactionHost implements LeadNativeHost {
 					this.spans.set(file.source, performance.now() - began);
 					console.log(
 						`[lead-compaction] sparse ${verified.prepared.planId} slices=${holds.length} ` +
-							`maxHoldMs=${Math.round(Math.max(0, ...holds))} holdsMs=${holds.map(Math.round).join(",")}`,
+							`maxHoldMs=${Math.round(Math.max(0, ...holds))} holdsMs=${holds.map(Math.round).join(",")} ` +
+							`releasedPassMs=${Math.round(this.warmed.get(file.source) ?? 0)} ` +
+							`heldRows=${this.ports.sparse!.cacheRows(session).held - rowsBefore}`,
 					);
+					this.warmed.delete(file.source);
 				}
 			} else if (session) {
 				const draft = verified.draft;
@@ -252,6 +277,13 @@ export class LeadCompactionHost implements LeadNativeHost {
 			this.owed.delete(file.source);
 			return this.status(verified, "applied", undefined, nativeEntryId, afterEstimate);
 		} catch (error) {
+			if ((error as { code?: string }).code === "E_SPARSE_CACHE_VOID") {
+				// §4n: the running cache was void when checked, before any write or journal record of this hold. Not a
+				// conflict and never a recovery hold: release as before the hold; the next check runs a released pass first.
+				file.recovery = sparseRecovery;
+				this.owed.delete(file.source);
+				return this.status(verified, "waiting_busy", "prefix-cache-void");
+			}
 			if ((error as { code?: string }).code === "E_SPARSE_ABANDONED") {
 				// §4n: one journal record was written; the chat is released as it is, never held or adopted.
 				file.recovery = false;
@@ -342,10 +374,19 @@ export class LeadCompactionHost implements LeadNativeHost {
 		if (!final && held < this.sliceHoldMs && !this.admission.contended(file)) return false;
 		holds.push(held);
 		this.admission.pauseSlice(file);
+		const busy = () =>
+			!session.isIdle || session.isStreaming || session.pendingMessageCount || this.ports.busy(session);
 		for (;;) {
 			await new Promise((resolve) => setTimeout(resolve, 20));
 			if (file.session !== session) throw new Error("sparse-owner-changed");
-			if (!session.isIdle || session.isStreaming || session.pendingMessageCount || this.ports.busy(session)) continue;
+			if (busy()) continue;
+			// The released pass extends the running cache by what arrived, so the next hold digests only later growth.
+			if (!file.locked && this.ports.sparse) {
+				const ms = await this.ports.sparse.warm(session).catch(() => 0);
+				this.warmed.set(file.source, (this.warmed.get(file.source) ?? 0) + ms);
+				if (file.session !== session) throw new Error("sparse-owner-changed");
+				if (busy()) continue;
+			}
 			if (this.admission.resumeSlice(file, performance.now())) return true;
 		}
 	}

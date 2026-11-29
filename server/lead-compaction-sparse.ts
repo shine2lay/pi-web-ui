@@ -1,10 +1,28 @@
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import type { Fence, Prepared, VerifiedCommit } from "./lead-compaction-contract.js";
 import type { LeadSparseHostPorts } from "./lead-compaction-host.js";
+import { performance } from "node:perf_hooks";
 import { syncNativeFile } from "./lead-compaction-native.js";
 
+/** §4n entry and finish inside the bound: OpenViking's running prefix digest cache, one per live session object. */
+export interface SparsePrefixCacheLike {
+	fill(key: SparsePrefixKey, branchOf: () => readonly unknown[], extra?: Iterable<number>): Promise<void>;
+	digests(
+		key: SparsePrefixKey,
+		branch: readonly unknown[],
+		lengths: readonly number[],
+	): Map<number, string> | undefined;
+	readonly rowsHeld: number;
+	readonly rowsReleased: number;
+}
+export interface SparsePrefixKey {
+	readonly session: object;
+	readonly manager: object;
+	readonly generation: number;
+}
 /** Loaded only from the pinned canonical OpenViking add-on by server integration. */
 export interface SparseLibrary {
+	SparsePrefixCache: new () => SparsePrefixCacheLike;
 	validateSparseApplication(value: unknown): void;
 	sparsePrepared(value: unknown): Prepared;
 	sparseEqual(a: unknown, b: unknown): boolean;
@@ -27,6 +45,19 @@ export function createSparseHostPorts(options: {
 	planPath: string;
 }): LeadSparseHostPorts {
 	const { library } = options;
+	// Bound to the live session object: a new object (reopen, restart, recovery rebuild) starts with no cache.
+	const caches = new WeakMap<AgentSession, SparsePrefixCacheLike>();
+	const cacheOf = (session: AgentSession) => {
+		let cache = caches.get(session);
+		if (!cache) caches.set(session, (cache = new library.SparsePrefixCache()));
+		return cache;
+	};
+	// Revision is deliberately not part of the key: ordinary appends change it and would starve a busy home.
+	const keyOf = (session: AgentSession): SparsePrefixKey => ({
+		session,
+		manager: session.sessionManager,
+		generation: options.captureFence(session.sessionId).generation,
+	});
 	function application(verified: VerifiedCommit) {
 		if (verified.prepared.strategy !== "sparse" || verified.draft.strategy !== "sparse")
 			throw new Error("sparse-strategy-mismatch");
@@ -37,11 +68,23 @@ export function createSparseHostPorts(options: {
 			sessionId: string;
 			binding: { principal: string; source: string };
 			afterEstimate: number;
+			nativePrefixIds: readonly string[];
 		};
 	}
 	return {
 		validate(verified) {
 			application(verified);
+		},
+		async warm(session, verified) {
+			const started = performance.now();
+			// The plan's frozen native prefix length is one of the digests the entry check reads (§4n inspect).
+			const extra = verified ? [application(verified).nativePrefixIds.length] : [];
+			await cacheOf(session).fill(keyOf(session), () => session.sessionManager.getBranch(), extra);
+			return performance.now() - started;
+		},
+		cacheRows(session) {
+			const cache = caches.get(session);
+			return { held: cache?.rowsHeld ?? 0, released: cache?.rowsReleased ?? 0 };
 		},
 		findApplied(session, verified) {
 			application(verified);
@@ -112,6 +155,13 @@ export function createSparseHostPorts(options: {
 					library.appendSparseNativeProgress(options.planPath, expected(), { phase: "native", cursor, nativeId }),
 				started: () => library.sparseNativeStarted(options.planPath, verified.prepared.planId),
 				pause: (final: boolean) => pause?.(final) ?? Promise.resolve(false),
+				// Live slices read the running cache; recovery (no pause port) keeps the full pass under its hold.
+				...(pause
+					? {
+							prefixDigests: (branch: readonly unknown[], lengths: readonly number[]) =>
+								cacheOf(session).digests(keyOf(session), branch, lengths),
+						}
+					: {}),
 				abandon: async (cursor: number, reason: string) =>
 					library.appendSparseNativeProgress(options.planPath, expected(), { phase: "abandoned", cursor, reason }),
 			});
