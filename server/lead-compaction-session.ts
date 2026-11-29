@@ -70,7 +70,8 @@ export function fenceManager(manager: AgentSession["sessionManager"], admission:
 			)
 				throw new Error("detached-native-writer");
 			if (file.slice && heldDuringSlice.has(method) && !admission.owns(file)) {
-				file.heldAppends.push(() => wrapper(...args));
+				// Replayed through the then-current owner's fence: recovery may have rebuilt the session.
+				file.heldAppends.push((current) => (current[method] as Call).apply(current, args));
 				return undefined;
 			}
 			const result = admission.mutation(

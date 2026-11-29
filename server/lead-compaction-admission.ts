@@ -21,11 +21,16 @@ export interface FileAdmission {
 	applying: boolean;
 	/** §4n: set while the current slice holds the file; its start on the performance clock. */
 	slice?: { since: number };
-	/** Small sync appends that arrived during a slice; written in order when it ends. */
-	readonly heldAppends: (() => void)[];
+	/** Small sync appends that arrived during a slice; written in order on the file's current owner when it ends. */
+	readonly heldAppends: HeldAppend[];
+	/** A held append's write failed (an uncertain write): no more are written until native recovery. */
+	heldFailed?: boolean;
 	readonly waiters: (() => void)[];
 	checkpoint?: { messageEntryId: string; toolResultEntryIds: string[] };
 }
+
+/** One held append: written later on the then-current native owner (recovery may rebuild the session). */
+export type HeldAppend = (manager: AgentSession["sessionManager"]) => void;
 
 /** Process-local exclusive file ownership. Callers must use canonical real paths. */
 export class LeadAdmission {
@@ -175,12 +180,22 @@ export class LeadAdmission {
 		file.recovery = false;
 		this.release(file);
 	}
-	private writeHeld(file: FileAdmission): void {
-		for (const append of file.heldAppends.splice(0)) {
+	/** Writes the held appends in arrival order. The first failure is an uncertain write: it is never retried, the
+	 * rest stay held in order, nothing more is written until native recovery, and the error reaches the caller. */
+	writeHeld(file: FileAdmission): void {
+		if (file.heldFailed || !file.heldAppends.length) return;
+		const manager = file.session?.sessionManager;
+		if (!manager) throw new Error("native-owner-unavailable");
+		while (file.heldAppends.length) {
+			const append = file.heldAppends.shift()!;
 			try {
-				this.owned(file, append);
+				this.owned(file, () => append(manager));
 			} catch (error) {
-				console.error(`[lead-compaction] held append failed: ${(error as Error).message}`);
+				file.heldFailed = true;
+				console.error(
+					`[lead-compaction] held append failed (not retried; ${file.heldAppends.length} kept for recovery): ${(error as Error).message}`,
+				);
+				throw Object.assign(new Error("held-append-failed"), { cause: error });
 			}
 		}
 	}
@@ -193,9 +208,9 @@ export class LeadAdmission {
 	}
 	/** §4n: the application ended (applied, abandoned or failed); the caller then sets recovery and releases. */
 	endSlices(file: FileAdmission): void {
-		if (file.locked) this.writeHeld(file);
 		file.applying = false;
 		file.slice = undefined;
+		if (file.locked) this.writeHeld(file);
 	}
 	/** Only a verified recovery ticket may use this; queued input stays outside native state. */
 	acquireRecovery(file: FileAdmission): boolean {
@@ -207,6 +222,7 @@ export class LeadAdmission {
 	recovered(file: FileAdmission, session: AgentSession): void {
 		if (!file.recovery || !file.locked) throw new Error("recovery-not-owned");
 		if (session.sessionManager.getSessionFile() !== file.source) throw new Error("recovery-source-drift");
+		file.heldFailed = false;
 		file.session = session;
 		file.generation++;
 		file.revision++;

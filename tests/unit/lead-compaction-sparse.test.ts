@@ -244,6 +244,62 @@ test("§4n with nothing waiting a slice ends after its hold bound and the applic
 		await h.closeAll();
 	}
 }, 30000);
+test("§4n a held append whose write fails is never lost silently: no success, the failed one never retried, the rest kept in order for after recovery", async () => {
+	const atPause = gate(),
+		continueApply = gate();
+	let pauses = 0;
+	const h = await setup((library) => ({
+		...library,
+		applySparseNative: (app, port) =>
+			library.applySparseNative(app, {
+				...port,
+				pause: async (final: boolean) => {
+					if (++pauses === 1) {
+						atPause.resolve();
+						await continueApply.promise;
+					}
+					return (port.pause as (final: boolean) => Promise<boolean>)(final);
+				},
+			}),
+	}));
+	try {
+		const prepared = await h.executor.prepare(h.host.captureFence(h.session.sessionId));
+		const ticket = await h.executor.resume(prepared.planId, prepared.planHash);
+		h.session.getContextUsage = () => undefined;
+		const applying = h.host.tryApply(ticket);
+		await atPause.promise;
+		for (const name of ["held-a", "held-b", "held-c", "held-d"])
+			expect(h.manager.appendCustomEntry(name, {})).toBeUndefined();
+		// The disk fails writing held-b (as appendFileSync would: an uncertain write).
+		const manager = h.manager as unknown as { _persist(entry: { customType?: string }): void };
+		const persist = manager._persist;
+		let attempts = 0;
+		manager._persist = function (entry) {
+			if (entry.customType === "held-b" && ++attempts) throw new Error("ENOSPC: synthetic disk full");
+			return persist.call(this, entry);
+		};
+		continueApply.resolve();
+		const result = await applying;
+		// The application does not claim success; the existing uncertain-write contract applies.
+		expect(result).toMatchObject({ state: "blocked", errorCode: "native-recovery-required" });
+		const file = h.host.admission.file(h.source);
+		expect(file.recovery).toBe(true);
+		const custom = (m: { getBranch(): readonly { type: string; customType?: string }[] }) =>
+			m.getBranch().flatMap((e) => (e.type === "custom" && e.customType?.startsWith("held-") ? [e.customType] : []));
+		// Nothing after the uncertain write: held-c and held-d wait, in order.
+		expect(custom(h.session.sessionManager)).toEqual(["held-a"]);
+		await h.host.recover(h.session.sessionId);
+		const after = h.host.admission.file(h.source).session!.sessionManager;
+		expect(custom(after)).toEqual(["held-a", "held-c", "held-d"]);
+		expect(attempts).toBe(1);
+		expect(markerPhases(after.getBranch()).at(-1)).toBe("applied");
+		expect(h.native.pendingSparseApplications(after.getBranch())).toEqual([]);
+		expect([file.recovery, file.locked, file.applying, file.heldAppends.length]).toEqual([false, false, false, 0]);
+	} finally {
+		continueApply.resolve();
+		await h.closeAll();
+	}
+}, 30000);
 test("§4n the finish check always gets a slice of its own, even with no bound reached", async () => {
 	const h = await setup();
 	try {

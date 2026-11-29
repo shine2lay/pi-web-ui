@@ -225,6 +225,12 @@ compaction, branch navigation, an edit of a planned or protected entry) ends the
 abandoned: one journal record, the file released, never held; the next trigger plans a new
 application and reuses each unapplied run's fold when it is selected again unchanged.
 
+A held extension append is written in arrival order on the chat's current owner. If one fails to
+write (an uncertain write: it may or may not be on disk), it is logged and never retried, the ones
+after it stay held in order, the application does not report success (native recovery required, the
+chat stays closed to input), and recovery writes the rest before any waiting send. Held appends live
+in memory: a process restart before recovery loses them, as it would any accepted-but-unwritten work.
+
 On the 318 MB Ops home copy with its 542-step plan: 267 pause-safe cursors, largest unit 5
 operations, provider view valid at every one; slices held 2,007-2,190 ms, the last (finish check)
 3,134 ms, longest event-loop block 330 ms, 544 lines appended. Undo: `pi-web-deploy rollback` to
