@@ -17,6 +17,12 @@ export interface FileAdmission {
 	recovery: boolean;
 	internal: boolean;
 	pendingSparse?: { applicationId: string; applicationHash: string };
+	/** §4n: a live sparse application runs, held (slice) or released between slices. */
+	applying: boolean;
+	/** §4n: set while the current slice holds the file; its start on the performance clock. */
+	slice?: { since: number };
+	/** Small sync appends that arrived during a slice; written in order when it ends. */
+	readonly heldAppends: (() => void)[];
 	readonly waiters: (() => void)[];
 	checkpoint?: { messageEntryId: string; toolResultEntryIds: string[] };
 }
@@ -64,6 +70,8 @@ export class LeadAdmission {
 				locked: false,
 				recovery: false,
 				internal: false,
+				applying: false,
+				heldAppends: [],
 				waiters: [],
 			};
 			this.files.set(source, file);
@@ -133,9 +141,61 @@ export class LeadAdmission {
 	}
 	/** The caller must finish with release; no archive or network is permitted inside. */
 	acquire(file: FileAdmission): boolean {
-		if (file.locked || file.recovery || file.opening || file.active || file.pending || file.deferred) return false;
+		if (file.applying || !this.idle(file)) return false;
 		file.locked = true;
 		return true;
+	}
+	private idle(file: FileAdmission): boolean {
+		return !(
+			file.locked ||
+			file.recovery ||
+			file.opening ||
+			file.active ||
+			file.pending ||
+			file.deferred ||
+			file.heldAppends.length
+		);
+	}
+	/** §4n: something waits for this file (a send, an open, a held append): the slice ends at its next pause point. */
+	contended(file: FileAdmission): boolean {
+		return !!(file.waiters.length || file.opening || file.pending || file.heldAppends.length);
+	}
+	/** §4n slice start: the file is held for the application, as a recovery hold until it ends. */
+	beginSlice(file: FileAdmission, now: number): void {
+		if (!file.locked) throw new Error("slice-not-owned");
+		file.applying = true;
+		file.recovery = true;
+		file.slice = { since: now };
+	}
+	/** §4n pause point: release the file; held appends are written first, in arrival order, then waiters run. */
+	pauseSlice(file: FileAdmission): void {
+		if (!file.locked || !file.slice) throw new Error("slice-not-owned");
+		this.writeHeld(file);
+		file.slice = undefined;
+		file.recovery = false;
+		this.release(file);
+	}
+	private writeHeld(file: FileAdmission): void {
+		for (const append of file.heldAppends.splice(0)) {
+			try {
+				this.owned(file, append);
+			} catch (error) {
+				console.error(`[lead-compaction] held append failed: ${(error as Error).message}`);
+			}
+		}
+	}
+	/** §4n: take the file back for the next slice once nothing waits or runs on it. */
+	resumeSlice(file: FileAdmission, now: number): boolean {
+		if (!file.applying || !this.idle(file)) return false;
+		file.locked = true;
+		this.beginSlice(file, now);
+		return true;
+	}
+	/** §4n: the application ended (applied, abandoned or failed); the caller then sets recovery and releases. */
+	endSlices(file: FileAdmission): void {
+		if (file.locked) this.writeHeld(file);
+		file.applying = false;
+		file.slice = undefined;
 	}
 	/** Only a verified recovery ticket may use this; queued input stays outside native state. */
 	acquireRecovery(file: FileAdmission): boolean {

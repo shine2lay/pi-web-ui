@@ -84,6 +84,7 @@ async function apply() {
 		)
 			throw new Error("cold-sparse-plan-conflict");
 		const app = plan.application;
+		const expected = { planId: app.id, planHash: app.hash, sessionId: fence.sessionId, source: fence.source };
 		const authorityOptions = {
 			...config,
 			roleOf: () => app.binding.principal,
@@ -142,20 +143,13 @@ async function apply() {
 			sync: () => sync(fence.source),
 			verifyPrefix: (bytes: number, digest: string) => prefix(fence.source, bytes, digest),
 			yield: () => yieldTurn(),
+			// §4n R5: the one canonical progress writer; a cold application has no live session to pause for.
 			progress: async (cursor: number, nativeId: string) =>
-				plans.appendLeadHandoffRecord(
-					{
-						kind: "sparse-progress",
-						plan_id: app.id,
-						session_id: app.sessionId,
-						at: new Date().toISOString(),
-						plan_hash: app.hash,
-						phase: "native",
-						cursor,
-						native_id: nativeId,
-					},
-					config.planPath,
-				),
+				plans.appendSparseNativeProgress(config.planPath, expected, { phase: "native", cursor, nativeId }),
+			started: () => plans.sparseNativeStarted(config.planPath, app.id),
+			pause: async () => false,
+			abandon: async (cursor: number, reason: string) =>
+				plans.appendSparseNativeProgress(config.planPath, expected, { phase: "abandoned", cursor, reason }),
 		});
 		await sync(fence.source);
 		const reopened = SessionManager.open(fence.source);
@@ -210,5 +204,8 @@ async function apply() {
 }
 apply().then(
 	(result) => parentPort!.postMessage({ result }),
-	() => parentPort!.postMessage({ error: "cold-native-recovery-required" }),
+	(error) =>
+		parentPort!.postMessage({
+			error: error?.code === "E_SPARSE_ABANDONED" ? "E_SPARSE_ABANDONED" : "cold-native-recovery-required",
+		}),
 );

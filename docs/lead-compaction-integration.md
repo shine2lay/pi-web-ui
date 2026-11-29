@@ -211,6 +211,25 @@ finish checks: on the 318 MB Ops home copy with its 542-step plan the longest ev
 from 3.1 s to 370 ms. The pending-application answer of build A equals the earlier code's on copies
 of all six real lead homes that carry native applications.
 
+### Release note: 4n bounded hold (Ops #1179, build B)
+
+Build B writes the 4n format. A native application holds the home for one slice at a time: the host
+ends the slice at the first pause-safe cursor after 2,000 ms held, or right away when a send, an open
+or an extension append is waiting (after at least one unit). Between slices the file is released,
+waiting sends run in order, extension appends made during the slice are written, and the application
+takes the file back and continues from its cursor; a resume marker is written only when the chat
+grew meanwhile. Pause-safe cursors are every operation boundary where no tool call is split from its
+result; an entry omitted before its run's archive line is identified by its receipt (the fold is
+archived before the first native operation). Something not allowed in the growth (a manual
+compaction, branch navigation, an edit of a planned or protected entry) ends the application as
+abandoned: one journal record, the file released, never held; the next trigger plans a new
+application and reuses each unapplied run's fold when it is selected again unchanged.
+
+On the 318 MB Ops home copy with its 542-step plan: 267 pause-safe cursors, largest unit 5
+operations, provider view valid at every one; slices held 2,007-2,190 ms, the last (finish check)
+3,134 ms, longest event-loop block 330 ms, 544 lines appended. Undo: `pi-web-deploy rollback` to
+build A (it reads everything build B writes), never earlier.
+
 ## Paired release and rollback
 
 Install the web orchestration and paired OpenViking executor/configuration/removal together

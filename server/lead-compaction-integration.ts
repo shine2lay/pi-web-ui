@@ -42,12 +42,13 @@ export function startLeadCompaction(): Promise<void> {
 			if (!sdkModule) throw new Error("sdk-unavailable");
 			const openVikingRoot = addonBundlePath("/home/shinelay/projects/pi-openviking");
 			const load = (file: string) => import(pathToFileURL(join(openVikingRoot, "src", "v2", file)).href);
-			const [configuration, api, sparseNative, sparseValidation, sparseExecutor] = await Promise.all([
+			const [configuration, api, sparseNative, sparseValidation, sparseExecutor, handoffPlan] = await Promise.all([
 				load("lead-executor-config.ts"),
 				load("lead-executor.ts"),
 				load("lead-sparse-native.ts"),
 				load("lead-sparse-plan.ts"),
 				load("lead-sparse-executor.ts"),
+				load("lead-handoff-plan.ts"),
 			]);
 			if (stopped) throw new Error("lead-recovery-stopped");
 			const config = configuration.defaultLeadExecutorConfig(sdkModule),
@@ -65,16 +66,19 @@ export function startLeadCompaction(): Promise<void> {
 				},
 				progress: (status: Parameters<LeadScheduler["progress"]>[0]) => scheduler?.progress(status),
 			});
-			const library = { ...sparseValidation, ...sparseNative, ...sparseExecutor } as SparseLibrary;
+			const library = {
+				...sparseValidation,
+				...sparseNative,
+				...sparseExecutor,
+				appendSparseNativeProgress: handoffPlan.appendSparseNativeProgress,
+				sparseNativeStarted: handoffPlan.sparseNativeStarted,
+			} as SparseLibrary;
 			ports.sparse = createSparseHostPorts({
 				library,
 				captureFence: (id) => host!.captureFence(id),
 				resolveHome: ports.resolveHome,
 				verifyPrefix: nativePrefixVerifier(native),
-				progress: async (prepared, cursor, nativeId, fence) => {
-					if (!executor?.nativeProgress) throw new Error("native-progress-unavailable");
-					await executor.nativeProgress(prepared, cursor, nativeId, fence);
-				},
+				planPath: config.planPath,
 			});
 			checks = createLeadChecks(host, executor!);
 			inspect = nativeRecoveryInspection(native);
@@ -112,7 +116,9 @@ export async function ensureLeadRecoveryBeforeOpen(source: string): Promise<void
 			}
 			host.markSparsePending(home.sessionId, pending[0]);
 			const result = await checks.recoverPending(home.sessionId, pending[0].applicationId, pending[0].applicationHash);
-			if (result.state !== "applied" || file.recovery) throw new Error("lead-native-recovery-held");
+			// §4n: an abandoned application released the chat as it is; the open goes ahead.
+			const abandoned = result.state === "blocked" && result.errorCode === "sparse-abandoned";
+			if ((result.state !== "applied" && !abandoned) || file.recovery) throw new Error("lead-native-recovery-held");
 		} catch (error) {
 			if (pendingObserved) file.recovery = true;
 			throw error;

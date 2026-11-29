@@ -38,7 +38,13 @@ async function request(
 	try {
 		return await new Promise((resolve, reject) => {
 			worker.once("message", (message) =>
-				message?.result ? resolve(message.result) : reject(new Error("cold-native-recovery-required")),
+				message?.result
+					? resolve(message.result)
+					: reject(
+							message?.error === "E_SPARSE_ABANDONED"
+								? Object.assign(new Error("E_SPARSE_ABANDONED"), { code: "E_SPARSE_ABANDONED" })
+								: new Error("cold-native-recovery-required"),
+						),
 			);
 			worker.once("error", () => reject(new Error("cold-native-recovery-required")));
 			worker.once("exit", () => reject(new Error("cold-native-recovery-required")));

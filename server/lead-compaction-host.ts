@@ -5,9 +5,16 @@ import type { Fence, LeadNativeHost, Prepared, Status, Ticket, VerifiedCommit } 
 import { appliedEntry, nativeDetails, syncNativeFile, validateDraft } from "./lead-compaction-native.js";
 import { fenceSession } from "./lead-compaction-session.js";
 
+/** §4n: one slice holds the file at most this long before the next pause point (Architecture ruling). */
+export const SLICE_HOLD_MS = 2_000;
 export interface LeadSparseHostPorts {
 	validate(verified: VerifiedCommit): void;
-	apply(session: AgentSession, verified: VerifiedCommit): Promise<{ nativeEntryId: string; afterEstimate?: number }>;
+	/** `pause` is asked by the kernel at pause-safe cursors; true = the file was released and is held again. */
+	apply(
+		session: AgentSession,
+		verified: VerifiedCommit,
+		pause?: (final: boolean) => Promise<boolean>,
+	): Promise<{ nativeEntryId: string; afterEstimate?: number }>;
 	findApplied(session: AgentSession, verified: VerifiedCommit): string | undefined;
 }
 export interface LeadHostPorts {
@@ -41,6 +48,9 @@ export class LeadCompactionHost implements LeadNativeHost {
 	private readonly tickets = new WeakMap<Ticket, VerifiedCommit>();
 	private readonly owed = new Map<string, { verified: VerifiedCommit; nativeEntryId?: string }>();
 	private readonly spans = new Map<string, number>();
+	private readonly slices = new Map<string, number[]>();
+	/** Longest hold of one slice when nothing waits; a waiting send/open/append ends it at the next pause point. */
+	sliceHoldMs = SLICE_HOLD_MS;
 	constructor(
 		private readonly ports: LeadHostPorts,
 		admission = new LeadAdmission(),
@@ -167,10 +177,14 @@ export class LeadCompactionHost implements LeadNativeHost {
 			if (session && verified.draft.strategy === "sparse") {
 				const began = performance.now();
 				this.owed.set(file.source, { verified });
-				file.recovery = true;
+				const holds: number[] = [];
+				this.slices.set(file.source, holds);
+				this.admission.beginSlice(file, began);
 				try {
 					nativeEntryId = await this.admission.owned(file, async () => {
-						const result = await this.ports.sparse!.apply(session, verified);
+						const result = await this.ports.sparse!.apply(session, verified, (final) =>
+							this.pauseSlice(file, session, holds, final),
+						);
 						await syncNativeFile(file.source);
 						session.refreshContext();
 						afterEstimate = result.afterEstimate;
@@ -179,7 +193,13 @@ export class LeadCompactionHost implements LeadNativeHost {
 					this.owed.set(file.source, { verified, nativeEntryId });
 					this.ports.invalidate(session);
 				} finally {
+					if (file.slice) holds.push(performance.now() - file.slice.since);
+					this.admission.endSlices(file);
 					this.spans.set(file.source, performance.now() - began);
+					console.log(
+						`[lead-compaction] sparse ${verified.prepared.planId} slices=${holds.length} ` +
+							`maxHoldMs=${Math.round(Math.max(0, ...holds))} holdsMs=${holds.map(Math.round).join(",")}`,
+					);
 				}
 			} else if (session) {
 				const draft = verified.draft;
@@ -231,7 +251,15 @@ export class LeadCompactionHost implements LeadNativeHost {
 			file.pendingSparse = undefined;
 			this.owed.delete(file.source);
 			return this.status(verified, "applied", undefined, nativeEntryId, afterEstimate);
-		} catch {
+		} catch (error) {
+			if ((error as { code?: string }).code === "E_SPARSE_ABANDONED") {
+				// §4n: one journal record was written; the chat is released as it is, never held or adopted.
+				file.recovery = false;
+				file.pendingSparse = undefined;
+				this.owed.delete(file.source);
+				if (session) this.ports.invalidate(session);
+				return this.status(verified, "blocked", "sparse-abandoned");
+			}
 			// Even an uncertain worker outcome is recovery-required; never issue a blind retry cut.
 			file.recovery = true;
 			return this.status(verified, "blocked", "native-recovery-required", nativeEntryId);
@@ -248,8 +276,11 @@ export class LeadCompactionHost implements LeadNativeHost {
 		file.locked = true;
 		try {
 			if (!file.session) {
-				const result = await this.ports.coldApply(owed.verified);
-				await this.ports.acknowledge(owed.verified.prepared, { ...result, fence, recovered: true });
+				const result = await this.ports.coldApply(owed.verified).catch((error: { code?: string }) => {
+					if (error?.code !== "E_SPARSE_ABANDONED") throw error;
+					return undefined;
+				});
+				if (result) await this.ports.acknowledge(owed.verified.prepared, { ...result, fence, recovered: true });
 				file.recovery = false;
 				file.pendingSparse = undefined;
 				file.generation++;
@@ -259,16 +290,27 @@ export class LeadCompactionHost implements LeadNativeHost {
 			}
 			await this.ports.verifySource(file.source, sessionId);
 			const replacement = await this.admission.owned(file, () => this.ports.reconstruct(file.source, file.session!));
+			let abandoned = false;
 			const recoveredId =
 				owed.verified.draft.strategy === "sparse"
 					? await this.admission.owned(file, async () => {
-							const result = await this.ports.sparse!.apply(replacement, owed.verified);
-							await syncNativeFile(file.source);
-							replacement.refreshContext();
-							return result.nativeEntryId;
+							try {
+								const result = await this.ports.sparse!.apply(replacement, owed.verified);
+								await syncNativeFile(file.source);
+								replacement.refreshContext();
+								return result.nativeEntryId;
+							} catch (error) {
+								// §4n: abandoned (journal record written): bind the rebuilt home as it is, never hold it.
+								if ((error as { code?: string }).code !== "E_SPARSE_ABANDONED") throw error;
+								abandoned = true;
+								return undefined;
+							}
 						})
 					: appliedEntry(replacement, owed.verified.prepared);
-			if (replacement.sessionId !== sessionId || (owed.nativeEntryId && recoveredId !== owed.nativeEntryId))
+			if (
+				replacement.sessionId !== sessionId ||
+				(!abandoned && owed.nativeEntryId && recoveredId !== owed.nativeEntryId)
+			)
 				throw new Error("native-recovery-mismatch");
 			await syncNativeFile(file.source);
 			if (recoveredId)
@@ -285,7 +327,33 @@ export class LeadCompactionHost implements LeadNativeHost {
 			this.admission.release(file);
 		}
 	}
+	/** §4n pause point. A slice ends after SLICE_HOLD_MS, or at once when a send/open/append waits, and always at the
+	 * last pause point so the finish check runs in a slice of its own; the file comes back only when nothing waits or
+	 * runs on it and the same session is idle. */
+	private async pauseSlice(
+		file: FileAdmission,
+		session: AgentSession,
+		holds: number[],
+		final: boolean,
+	): Promise<boolean> {
+		const slice = file.slice;
+		if (!slice) throw new Error("slice-not-owned");
+		const held = performance.now() - slice.since;
+		if (!final && held < this.sliceHoldMs && !this.admission.contended(file)) return false;
+		holds.push(held);
+		this.admission.pauseSlice(file);
+		for (;;) {
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			if (file.session !== session) throw new Error("sparse-owner-changed");
+			if (!session.isIdle || session.isStreaming || session.pendingMessageCount || this.ports.busy(session)) continue;
+			if (this.admission.resumeSlice(file, performance.now())) return true;
+		}
+	}
 	nativePairMilliseconds(source: string): number | undefined {
 		return this.spans.get(source);
+	}
+	/** §4n: hold of each slice of the last live sparse application on this file, in ms. */
+	sliceHoldMilliseconds(source: string): readonly number[] | undefined {
+		return this.slices.get(source);
 	}
 }

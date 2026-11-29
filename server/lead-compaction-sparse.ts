@@ -1,5 +1,4 @@
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
-import { setImmediate as yieldTurn } from "node:timers/promises";
 import type { Fence, Prepared, VerifiedCommit } from "./lead-compaction-contract.js";
 import type { LeadSparseHostPorts } from "./lead-compaction-host.js";
 import { syncNativeFile } from "./lead-compaction-native.js";
@@ -11,13 +10,21 @@ export interface SparseLibrary {
 	sparseEqual(a: unknown, b: unknown): boolean;
 	applySparseNative(value: unknown, port: Record<string, unknown>): Promise<{ nativeEntryId: string }>;
 	findSparseApplied(value: unknown, branch: readonly unknown[]): string | undefined;
+	appendSparseNativeProgress(
+		planPath: string,
+		expected: { planId: string; planHash: string; sessionId: string; source: string },
+		progress:
+			{ phase: "native"; cursor: number; nativeId: string } | { phase: "abandoned"; cursor: number; reason: string },
+	): void;
+	sparseNativeStarted(planPath: string, planId: string): boolean;
 }
 export function createSparseHostPorts(options: {
 	library: SparseLibrary;
 	captureFence(sessionId: string): Fence;
 	resolveHome(sessionId: string): { source: string; role: string; bindingEpoch: number } | undefined;
 	verifyPrefix(source: string, sessionId: string, bytes: number, hash: string): Promise<void>;
-	progress(prepared: Prepared, cursor: number, nativeId: string, fence: Fence): Promise<void>;
+	/** The handoff journal; H writes its own native progress there (§4n R5), never through E's worker queue. */
+	planPath: string;
 }): LeadSparseHostPorts {
 	const { library } = options;
 	function application(verified: VerifiedCommit) {
@@ -43,9 +50,18 @@ export function createSparseHostPorts(options: {
 				session.sessionManager.getBranch(),
 			);
 		},
-		async apply(session: AgentSession, verified) {
+		async apply(session: AgentSession, verified, pause) {
 			const app = application(verified),
 				manager = session.sessionManager;
+			const expected = () => {
+				const fence = options.captureFence(session.sessionId);
+				return {
+					planId: verified.prepared.planId,
+					planHash: verified.prepared.planHash,
+					sessionId: fence.sessionId,
+					source: fence.source,
+				};
+			};
 			const authorize = async () => {
 				const home = options.resolveHome(verified.fence.sessionId);
 				if (
@@ -92,9 +108,12 @@ export function createSparseHostPorts(options: {
 				verifyPrefix: (bytes: number, hash: string) =>
 					options.verifyPrefix(verified.fence.source, session.sessionId, bytes, hash),
 				authorize,
-				progress: (cursor: number, nativeId: string) =>
-					options.progress(verified.prepared, cursor, nativeId, options.captureFence(session.sessionId)),
-				yield: () => yieldTurn(),
+				progress: async (cursor: number, nativeId: string) =>
+					library.appendSparseNativeProgress(options.planPath, expected(), { phase: "native", cursor, nativeId }),
+				started: () => library.sparseNativeStarted(options.planPath, verified.prepared.planId),
+				pause: (final: boolean) => pause?.(final) ?? Promise.resolve(false),
+				abandon: async (cursor: number, reason: string) =>
+					library.appendSparseNativeProgress(options.planPath, expected(), { phase: "abandoned", cursor, reason }),
 			});
 			// The validated, hash-bound plan's own estimate: the same figure E reports while archiving.
 			return { nativeEntryId: applied.nativeEntryId, afterEstimate: app.afterEstimate };
