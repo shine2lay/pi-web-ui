@@ -48,17 +48,25 @@ async function request(
 	});
 	try {
 		return await new Promise((resolve, reject) => {
+			let settled = false;
+			const once = (action: () => void) => {
+				if (settled) return;
+				settled = true;
+				action();
+			};
 			worker.once("message", (message) =>
-				message?.result
-					? resolve(message.result)
-					: reject(
-							message?.error === "E_SPARSE_ABANDONED"
-								? Object.assign(new Error("E_SPARSE_ABANDONED"), { code: "E_SPARSE_ABANDONED" })
-								: transportFailure(message?.latestRecoveryFailure),
-						),
+				once(() =>
+					message?.result
+						? resolve(message.result)
+						: reject(
+								message?.error === "E_SPARSE_ABANDONED"
+									? Object.assign(new Error("E_SPARSE_ABANDONED"), { code: "E_SPARSE_ABANDONED" })
+									: transportFailure(message?.latestRecoveryFailure),
+							),
+				),
 			);
-			worker.once("error", () => reject(transportFailure()));
-			worker.once("exit", () => reject(transportFailure()));
+			worker.once("error", () => once(() => reject(transportFailure())));
+			worker.once("exit", () => once(() => reject(transportFailure())));
 		});
 	} finally {
 		await worker.terminate();

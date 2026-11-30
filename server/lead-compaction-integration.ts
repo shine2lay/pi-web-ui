@@ -20,7 +20,13 @@ import { createSparseHostPorts, type SparseLibrary } from "./lead-compaction-spa
 import { createLeadScheduler, type LeadScheduler } from "./lead-compaction-scheduler.js";
 import { attachLeadLifecycle } from "./lead-compaction-lifecycle.js";
 import { leadLifecycleHooks } from "./lead-compaction-events.js";
-import type { LeadExecutor } from "./lead-compaction-contract.js";
+import type { LeadExecutor, Status } from "./lead-compaction-contract.js";
+import {
+	formatRecoveryDiagnostic,
+	readRecoveryDiagnostic,
+	readRecoveryFailure,
+	type RecoveryDiagnostic,
+} from "./lead-recovery-diagnostic.js";
 import type { LeadCompactionHost } from "./lead-compaction-host.js";
 
 let scheduler: LeadScheduler | undefined, detach: (() => void) | undefined;
@@ -31,9 +37,23 @@ let startup: Promise<void> | undefined,
 	errorCode: string | undefined,
 	stopped = false;
 const opening = new Map<string, Promise<void>>();
+// Diagnostic-only observations from normal-open, which runs outside scheduler.cycle.
+const openFailures = new Map<string, RecoveryDiagnostic>();
 /** Read only through the authenticated diagnostics transport, never public health. */
 export function leadCompactionDiagnostics() {
-	return { enabled: !!detach, errorCode, homes: scheduler?.status() ?? [] };
+	const homes = new Map<string, Status>((scheduler?.status() ?? []).map((status) => [status.sessionId, status]));
+	const canonical = new Set(enumerateCanonicalHomes().map((home) => home.sessionId));
+	for (const [sessionId, latestRecoveryFailure] of openFailures) {
+		if (!canonical.has(sessionId)) {
+			openFailures.delete(sessionId);
+			continue;
+		}
+		const status = homes.get(sessionId) ?? { sessionId, state: "blocked", errorCode: "native-recovery-required" };
+		const previous = status.latestRecoveryFailure;
+		if (!previous || previous.observedAt <= latestRecoveryFailure.observedAt)
+			homes.set(sessionId, { ...status, latestRecoveryFailure });
+	}
+	return { enabled: !!detach, errorCode, homes: [...homes.values()] };
 }
 export function startLeadCompaction(): Promise<void> {
 	return (startup ??= (async () => {
@@ -107,23 +127,45 @@ export async function ensureLeadRecoveryBeforeOpen(source: string): Promise<void
 		await startLeadCompaction();
 		if (!host || !checks || !inspect) throw new Error("lead-recovery-unavailable");
 		const file = nativeLeadAdmission.file(source);
-		if (file.session && !file.recovery) return;
+		if (file.session && !file.recovery) {
+			openFailures.delete(home.sessionId);
+			return;
+		}
 		let pendingObserved = false;
+		let latest: RecoveryDiagnostic | undefined;
+		const previousFailure = host.latestRecoveryFailure(home.sessionId);
+		let recovering = false;
 		try {
 			const pending = await inspect(source, home.sessionId);
 			pendingObserved = pending.length > 0;
 			if (pending.length > 1) throw new Error("multiple-pending-native-applications");
 			if (!pending.length) {
-				if (file.recovery) await host.recover(home.sessionId);
+				if (file.recovery) {
+					recovering = true;
+					await host.recover(home.sessionId);
+				}
+				openFailures.delete(home.sessionId);
 				return;
 			}
 			host.markSparsePending(home.sessionId, pending[0]);
+			recovering = true;
 			const result = await checks.recoverPending(home.sessionId, pending[0].applicationId, pending[0].applicationHash);
+			latest = readRecoveryDiagnostic(result.latestRecoveryFailure);
 			// §4n: an abandoned application released the chat as it is; the open goes ahead.
 			const abandoned = result.state === "blocked" && result.errorCode === "sparse-abandoned";
 			if ((result.state !== "applied" && !abandoned) || file.recovery) throw new Error("lead-native-recovery-held");
+			openFailures.delete(home.sessionId);
 		} catch (error) {
 			if (pendingObserved) file.recovery = true;
+			openFailures.set(
+				home.sessionId,
+				latest ??
+					readRecoveryFailure(error) ??
+					(recovering && host.latestRecoveryFailure(home.sessionId) !== previousFailure
+						? readRecoveryDiagnostic(host.latestRecoveryFailure(home.sessionId))
+						: undefined) ??
+					formatRecoveryDiagnostic(recovering ? "checks-recover" : "recover-source", error, new Date().toISOString()),
+			);
 			throw error;
 		}
 	})();
