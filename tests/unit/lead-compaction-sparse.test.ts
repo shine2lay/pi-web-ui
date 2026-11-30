@@ -1,6 +1,6 @@
 import { test, expect, vi } from "vitest";
 import { HOLD_STAGES, otherMs } from "../../server/lead-compaction-stages.js";
-import { mkdirSync, writeFileSync, readFileSync } from "node:fs";
+import { mkdirSync, writeFileSync, readFileSync, appendFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { userInfo } from "node:os";
 import { pathToFileURL } from "node:url";
@@ -144,6 +144,33 @@ async function setup(wrap?: (library: SparseLibrary) => SparseLibrary, options: 
 		},
 	};
 }
+test("§4n completed journal warmup never authorizes a later malformed consuming snapshot", async () => {
+	let preparedJournal = false;
+	const h = await setup((library) => ({
+		...library,
+		prepareLeadHandoffRecords: async (path) => {
+			expect(h.host.admission.file(h.source).locked).toBe(false);
+			await library.prepareLeadHandoffRecords(path);
+			preparedJournal = true;
+			appendFileSync(path!, "{");
+		},
+	}));
+	try {
+		const prepared = await h.executor.prepare(h.host.captureFence(h.session.sessionId));
+		const ticket = await h.executor.resume(prepared.planId, prepared.planHash);
+		const before = readFileSync(h.source);
+		h.session.getContextUsage = () => undefined;
+		const result = await h.host.tryApply(ticket);
+		expect(preparedJournal).toBe(true);
+		expect(result.state).not.toBe("applied");
+		expect(result.errorCode).toBeTruthy();
+		expect(readFileSync(h.source).equals(before)).toBe(true);
+		expect(readFileSync(h.config.planPath, "utf8").endsWith("{")).toBe(true);
+		expect(h.modelCalls()).toBe(0);
+	} finally {
+		await h.closeAll();
+	}
+}, 30000);
 test("§4n cooperative journal preparation runs with real host ownership released, and held started reads hit the same cache", async () => {
 	let preparations = 0;
 	const cacheStates: unknown[] = [];
