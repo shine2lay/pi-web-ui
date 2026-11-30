@@ -270,6 +270,18 @@ recovery owns as before (`lead-compaction-unit-sync.test.ts`: no send admitted, 
 recovery finishes once, live and cold). Copy: fsync 544 -> 270 per 542-step application. Entry and finish
 holds are not addressed by this. Undo: rollback to f7108214 (same records).
 
+## Cooperative journal preparation (Ops #1179)
+
+Released sparse warmup cooperatively prepares the **same** canonical OpenViking journal reader/cache.
+Ordinary reads still validate current bytes and all new tail; no cached truth bypass is added.
+Preparation uses detached maps and arrays, publishes only complete validated state, and discards/rebases
+when a synchronous reader publishes a newer generation. Decode, prefix comparison, record freezing and
+sparse-plan validation loops yield actual event-loop turns. Cancellation publishes no partial state.
+The web host's real admission test asserts that preparation occurs with file ownership released.
+This targets the observed cold-journal opening delay only; entry/finish hold compliance and live send
+latency remain unproven until measured after the paired installation. No journal/native format changes;
+rollback to the previously installed paired release is format-compatible (never before reader A).
+
 ## Paired release and rollback
 
 Install the web orchestration and paired OpenViking executor/configuration/removal together

@@ -72,6 +72,7 @@ export function startLeadCompaction(): Promise<void> {
 				...sparseExecutor,
 				appendSparseNativeProgress: handoffPlan.appendSparseNativeProgress,
 				sparseNativeStarted: handoffPlan.sparseNativeStarted,
+				prepareLeadHandoffRecords: handoffPlan.prepareLeadHandoffRecords,
 			} as SparseLibrary;
 			const verifyPrefix = nativePrefixVerifier(native);
 			ports.sparse = createSparseHostPorts({

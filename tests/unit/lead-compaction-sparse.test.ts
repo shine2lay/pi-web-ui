@@ -106,6 +106,7 @@ async function setup(wrap?: (library: SparseLibrary) => SparseLibrary, options: 
 		...material,
 		appendSparseNativeProgress: handoffPlan.appendSparseNativeProgress,
 		sparseNativeStarted: handoffPlan.sparseNativeStarted,
+		prepareLeadHandoffRecords: handoffPlan.prepareLeadHandoffRecords,
 	} as SparseLibrary;
 	if (wrap) library = wrap(library);
 	const verifier = options.prefixChecks ? nativePrefixVerifier({ ...config, openVikingRoot: root }) : undefined;
@@ -143,6 +144,35 @@ async function setup(wrap?: (library: SparseLibrary) => SparseLibrary, options: 
 		},
 	};
 }
+test("§4n cooperative journal preparation runs with real host ownership released, and held started reads hit the same cache", async () => {
+	let preparations = 0;
+	const cacheStates: unknown[] = [];
+	const h = await setup((library) => ({
+		...library,
+		prepareLeadHandoffRecords: async (path) => {
+			expect(h.host.admission.file(h.source).locked).toBe(false);
+			preparations++;
+			await library.prepareLeadHandoffRecords(path);
+		},
+		sparseNativeStarted: (path, planId, timing) => {
+			const observed = timing ?? {};
+			const result = library.sparseNativeStarted(path, planId, observed);
+			cacheStates.push(observed.cache);
+			return result;
+		},
+	}));
+	try {
+		const prepared = await h.executor.prepare(h.host.captureFence(h.session.sessionId));
+		const ticket = await h.executor.resume(prepared.planId, prepared.planHash);
+		h.session.getContextUsage = () => undefined;
+		expect((await h.host.tryApply(ticket)).state).toBe("applied");
+		expect(preparations).toBeGreaterThan(0);
+		expect(cacheStates.length).toBeGreaterThan(0);
+		expect(cacheStates.every((state) => state === "hit" || state === "tail")).toBe(true);
+	} finally {
+		await h.closeAll();
+	}
+}, 30000);
 const markerPhases = (branch: readonly { type: string; customType?: string; data?: unknown }[]) =>
 	branch
 		.filter((e) => e.type === "custom" && e.customType === "openviking.lead-sparse")

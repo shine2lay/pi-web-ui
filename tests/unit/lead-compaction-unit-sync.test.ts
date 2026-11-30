@@ -118,6 +118,7 @@ async function setup() {
 		...material,
 		appendSparseNativeProgress: handoffPlan.appendSparseNativeProgress,
 		sparseNativeStarted: handoffPlan.sparseNativeStarted,
+		prepareLeadHandoffRecords: handoffPlan.prepareLeadHandoffRecords,
 	} as SparseLibrary;
 	// The real kernel; only the journal record of the unit's first operation fails, once.
 	const library: SparseLibrary = {

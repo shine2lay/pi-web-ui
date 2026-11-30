@@ -35,6 +35,7 @@ export interface SparseLibrary {
 			{ phase: "native"; cursor: number; nativeId: string } | { phase: "abandoned"; cursor: number; reason: string },
 	): void;
 	sparseNativeStarted(planPath: string, planId: string, timing?: Record<string, unknown>): boolean;
+	prepareLeadHandoffRecords(planPath: string): Promise<void>;
 }
 export function createSparseHostPorts(options: {
 	library: SparseLibrary;
@@ -80,6 +81,9 @@ export function createSparseHostPorts(options: {
 		},
 		async warm(session, verified) {
 			const started = performance.now();
+			// Released-only warmup: same canonical reader/cache, cooperatively prepared before the held reads.
+			// Ordinary reads still validate current bytes and every appended tail; this is not cached truth.
+			await library.prepareLeadHandoffRecords(options.planPath);
 			// The plan's frozen native prefix length is one of the digests the entry check reads (§4n inspect).
 			const extra = verified ? [application(verified).nativePrefixIds.length] : [];
 			await cacheOf(session).fill(keyOf(session), () => session.sessionManager.getBranch(), extra);
