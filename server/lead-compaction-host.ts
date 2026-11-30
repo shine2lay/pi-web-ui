@@ -340,7 +340,13 @@ export class LeadCompactionHost implements LeadNativeHost {
 	}
 	/** Retains the admission hold on any failure. No provider may enter through input until repaired. */
 	async recover(sessionId: string): Promise<void> {
-		const fence = this.captureFence(sessionId);
+		let fence: Fence;
+		try {
+			fence = this.captureFence(sessionId);
+		} catch (error) {
+			this.recordFailure(sessionId, "recover-ready", error);
+			throw error;
+		}
 		const file = this.admission.file(fence.source);
 		const owed = this.owed.get(file.source);
 		if (!file.recovery || file.locked || !owed) {
