@@ -1,3 +1,5 @@
+import type { RecoveryDiagnostic } from "./lead-recovery-diagnostic.js";
+
 /** Shared H/E/T wire values. Proofs are private; Status must never carry chat content. */
 export type LeadTrigger = "settled" | "startup" | "home-open" | "idle";
 export interface Fence {
@@ -56,6 +58,8 @@ export interface Status {
 	readonly at?: string;
 	readonly nativeEntryId?: string;
 	readonly nextRetryReason?: string;
+	/** Latest observed failure only; absence does not reconstruct a historical exception. */
+	readonly latestRecoveryFailure?: RecoveryDiagnostic;
 }
 /** T consumes this capability; construction/wiring belongs to integration, never client input. */
 export interface LeadChecks {
@@ -102,5 +106,7 @@ export interface LeadExecutor {
 	nativeProgress?(prepared: Prepared, cursor: number, nativeEntryId: string, fence: Fence): Promise<void>;
 }
 export interface LeadNativeHost extends ExecutorHost {
+	/** Optional metadata reader; never performs recovery or changes admission. */
+	latestRecoveryFailure?(sessionId: string): RecoveryDiagnostic | undefined;
 	tryApply(ticket: Ticket): Promise<Status>;
 }
