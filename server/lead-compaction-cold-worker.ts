@@ -7,6 +7,10 @@ import { createHash } from "node:crypto";
 import { setImmediate as yieldTurn } from "node:timers/promises";
 import type { VerifiedCommit } from "./lead-compaction-contract.js";
 import type { ColdNativeConfig } from "./lead-compaction-cold.js";
+import type { RecoveryStage } from "./lead-recovery-diagnostic.js";
+const extension = import.meta.url.endsWith(".ts") ? ".ts" : ".js";
+const { formatRecoveryDiagnostic } = await import(`./lead-recovery-diagnostic${extension}`);
+let stage: RecoveryStage = "cold-start";
 const { config, verified, details } = workerData as {
 	config: ColdNativeConfig;
 	verified: VerifiedCommit;
@@ -34,6 +38,7 @@ async function afterEstimate(manager: any): Promise<number> {
 }
 async function apply() {
 	if (workerData.mode === "prefix") {
+		stage = "cold-prefix";
 		// One read, one hash pass: the plan's prefix digest, and every row parsed except those a still-valid proof from
 		// an earlier check covers (same bytes by hash). Without a plan prefix (`hash` absent) it only renews the proof.
 		const { bytes, hash: expected, known } = workerData as { bytes?: number; hash?: string; known?: unknown };
@@ -52,6 +57,7 @@ async function apply() {
 		return { validated: true, proof: checked.proof, parsedFrom: checked.parsedFrom };
 	}
 	if (workerData.mode === "inspect") {
+		stage = "cold-inspect";
 		const reader = await moduleAt("fold-binding.ts");
 		const snapshot = reader.readDurableFoldBinding(workerData.source, workerData.sessionId, config.sessionsRoot);
 		if (snapshot.entries[0]?.version !== 3) throw new Error("unsupported-native-version");
@@ -74,6 +80,7 @@ async function apply() {
 		moduleAt("fold-binding.ts"),
 		moduleAt("lead-window-owner.ts"),
 	]);
+	stage = "cold-apply";
 	const { prepared, fence, draft } = verified;
 	const records = plans.readLeadHandoffRecords(config.planPath);
 	const snapshot = binding.readDurableFoldBinding(fence.source, fence.sessionId, config.sessionsRoot);
@@ -165,6 +172,7 @@ async function apply() {
 			abandon: async (cursor: number, reason: string) =>
 				plans.appendSparseNativeProgress(config.planPath, expected, { phase: "abandoned", cursor, reason }),
 		});
+		stage = "cold-readback";
 		await sync(fence.source);
 		const reopened = SessionManager.open(fence.source);
 		if (!validation.sparseEqual(readBinding({ sessionManager: reopened }), app.binding))
@@ -210,6 +218,7 @@ async function apply() {
 			throw new Error("cold-source-drift");
 		manager.appendCompaction(draft.summary, draft.firstKeptEntryId, draft.tokensBefore, details);
 	}
+	stage = "cold-readback";
 	await sync(fence.source);
 	const reopened = SessionManager.open(fence.source);
 	found = handoff.findAppliedLeadHandoff(plan, reopened.getBranch());
@@ -221,5 +230,10 @@ apply().then(
 	(error) =>
 		parentPort!.postMessage({
 			error: error?.code === "E_SPARSE_ABANDONED" ? "E_SPARSE_ABANDONED" : "cold-native-recovery-required",
+			...(error?.code === "E_SPARSE_ABANDONED"
+				? {}
+				: {
+						latestRecoveryFailure: formatRecoveryDiagnostic(stage, error, new Date().toISOString()),
+					}),
 		}),
 );

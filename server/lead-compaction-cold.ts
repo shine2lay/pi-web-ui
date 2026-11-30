@@ -2,6 +2,15 @@ import { Worker } from "node:worker_threads";
 import { isAbsolute } from "node:path";
 import type { VerifiedCommit } from "./lead-compaction-contract.js";
 import { nativeDetails, validateDraft } from "./lead-compaction-native.js";
+import { formatRecoveryDiagnostic, readRecoveryDiagnostic } from "./lead-recovery-diagnostic.js";
+
+function transportFailure(metadata?: unknown): Error {
+	return Object.assign(new Error("cold-native-recovery-required"), {
+		latestRecoveryFailure:
+			readRecoveryDiagnostic(metadata) ??
+			formatRecoveryDiagnostic("cold-transport", undefined, new Date().toISOString()),
+	});
+}
 
 export interface ColdNativeConfig {
 	sdkModule: string;
@@ -45,11 +54,11 @@ async function request(
 					: reject(
 							message?.error === "E_SPARSE_ABANDONED"
 								? Object.assign(new Error("E_SPARSE_ABANDONED"), { code: "E_SPARSE_ABANDONED" })
-								: new Error("cold-native-recovery-required"),
+								: transportFailure(message?.latestRecoveryFailure),
 						),
 			);
-			worker.once("error", () => reject(new Error("cold-native-recovery-required")));
-			worker.once("exit", () => reject(new Error("cold-native-recovery-required")));
+			worker.once("error", () => reject(transportFailure()));
+			worker.once("exit", () => reject(transportFailure()));
 		});
 	} finally {
 		await worker.terminate();
@@ -66,7 +75,7 @@ export function coldNativeApply(
 			verified,
 			details: verified.draft.strategy === "sparse" ? undefined : nativeDetails(verified.prepared, verified.draft),
 		});
-		if (typeof result.nativeEntryId !== "string") throw new Error("cold-native-recovery-required");
+		if (typeof result.nativeEntryId !== "string") throw transportFailure();
 		return {
 			nativeEntryId: result.nativeEntryId,
 			...(typeof result.afterEstimate === "number" && Number.isFinite(result.afterEstimate)

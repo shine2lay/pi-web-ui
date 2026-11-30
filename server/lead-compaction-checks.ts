@@ -1,4 +1,5 @@
 import type { LeadChecks, LeadExecutor, LeadNativeHost, Status } from "./lead-compaction-contract.js";
+import { formatRecoveryDiagnostic, readRecoveryDiagnostic } from "./lead-recovery-diagnostic.js";
 
 /** One serialized H/E operation per home; archive I/O stays outside the native commit lock. */
 export function createLeadChecks(
@@ -26,8 +27,14 @@ export function createLeadChecks(
 		try {
 			await host.recover(sessionId);
 			recovery.delete(sessionId);
-		} catch {
-			return { ...owed, nextRetryReason: "native-recovery-required" };
+		} catch (error) {
+			return {
+				...owed,
+				nextRetryReason: "native-recovery-required",
+				latestRecoveryFailure:
+					readRecoveryDiagnostic(host.latestRecoveryFailure?.(sessionId)) ??
+					formatRecoveryDiagnostic("checks-recover", error, new Date().toISOString()),
+			};
 		}
 	}
 	async function apply(

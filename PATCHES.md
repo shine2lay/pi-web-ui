@@ -10,6 +10,12 @@ Fork of [`xing-shuyin/pi-web-ui`](https://github.com/xing-shuyin/pi-web-ui) (MIT
 
 上游节奏很快（一天两三个版本），不必追每个 tag：按需（想要某个修复/功能时）或每周同步一次即可。
 
+## lead-recovery-diagnostics: retain closed failure metadata without changing recovery
+
+- `local` (Ops #1199/#1200). One SDK-free codec carries latest observed stage/cause/time through existing host/checks/cold-worker paths. No error payload serialization, new operator, recovery decision, native writer or journal schema change. Contract and hypothesis: `docs/native-recovery-diagnostics.md`.
+- Frozen assertions: `tests/acceptance/recovery-diagnostics/` (now in normal Vitest coverage); cached finish/readback fault twins: `tests/unit/lead-recovery-diagnostic-wiring.test.ts`. Source tests do not prove live recovery. Lead alone coordinates the supported paired installation and QA256 changed-surface receipt.
+- Undo: revert this diagnostic-only patch through the supported paired release path. Code rollback is not native undo; retain all pending plans, archives, holds and original authority.
+
 ## home-native-baseline: restore eligible replies without settling held inbox effects
 
 - `local` (Ops #1161, owner-approved temporary restoration). Withdraw new HOME execution before claims/effects; retain canonical ledger pins, source records and held guard history. Registered tools use the current native route with actor/causality/ownership, current accounting and persistence-result checks. No old effect is retried or acknowledged.

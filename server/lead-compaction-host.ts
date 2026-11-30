@@ -5,6 +5,12 @@ import type { Fence, LeadNativeHost, Prepared, Status, Ticket, VerifiedCommit } 
 import { appliedEntry, nativeDetails, syncNativeFile, validateDraft } from "./lead-compaction-native.js";
 import { fenceSession } from "./lead-compaction-session.js";
 import { formatHoldStages, HoldStageTimer } from "./lead-compaction-stages.js";
+import {
+	formatRecoveryDiagnostic,
+	readRecoveryFailure,
+	type RecoveryDiagnostic,
+	type RecoveryStage,
+} from "./lead-recovery-diagnostic.js";
 
 /** §4n: one slice holds the file at most this long before the next pause point (Architecture ruling). */
 export const SLICE_HOLD_MS = 2_000;
@@ -52,6 +58,15 @@ function sameFence(a: Fence, b: Fence): boolean {
 /** H owns this object; give issueTicket only to the trusted E bridge, not an RPC route. */
 export class LeadCompactionHost implements LeadNativeHost {
 	readonly admission: LeadAdmission;
+	private readonly failures = new Map<string, RecoveryDiagnostic>();
+	latestRecoveryFailure(sessionId: string): RecoveryDiagnostic | undefined {
+		return this.failures.get(sessionId);
+	}
+	private recordFailure(sessionId: string, stage: RecoveryStage, error: unknown): RecoveryDiagnostic {
+		const diagnostic = readRecoveryFailure(error) ?? formatRecoveryDiagnostic(stage, error, new Date().toISOString());
+		this.failures.set(sessionId, diagnostic);
+		return diagnostic;
+	}
 	private readonly tickets = new WeakMap<Ticket, VerifiedCommit>();
 	private readonly owed = new Map<string, { verified: VerifiedCommit; nativeEntryId?: string }>();
 	private readonly spans = new Map<string, number>();
@@ -195,6 +210,7 @@ export class LeadCompactionHost implements LeadNativeHost {
 			return this.status(verified, "waiting_busy", "admission-busy");
 		let nativeEntryId: string | undefined;
 		let afterEstimate: number | undefined;
+		let stage: RecoveryStage = "host-apply";
 		try {
 			// Final scalar CAS and native pair deliberately contain NO await.
 			if (!sameFence(verified.fence, this.captureFence(verified.fence.sessionId)))
@@ -216,6 +232,7 @@ export class LeadCompactionHost implements LeadNativeHost {
 							(final) => this.pauseSlice(file, session, holds, final, stages),
 							stages,
 						);
+						stage = "host-finish";
 						await stages.time("hostFinish", async () => {
 							await syncNativeFile(file.source);
 							session.refreshContext();
@@ -258,6 +275,7 @@ export class LeadCompactionHost implements LeadNativeHost {
 							nativeDetails(verified.prepared, verified.draft),
 						);
 					this.owed.set(file.source, { verified, nativeEntryId });
+					stage = "host-finish";
 					session.refreshContext();
 				} finally {
 					file.internal = false;
@@ -283,6 +301,7 @@ export class LeadCompactionHost implements LeadNativeHost {
 					/* Missing measurement is not permission for a second native effect. */
 				}
 			}
+			stage = "host-acknowledge";
 			await this.ports.acknowledge(verified.prepared, {
 				nativeEntryId,
 				fence: this.captureFence(verified.fence.sessionId),
@@ -291,6 +310,7 @@ export class LeadCompactionHost implements LeadNativeHost {
 			file.recovery = false;
 			file.pendingSparse = undefined;
 			this.owed.delete(file.source);
+			this.failures.delete(verified.fence.sessionId);
 			return this.status(verified, "applied", undefined, nativeEntryId, afterEstimate);
 		} catch (error) {
 			if ((error as { code?: string }).code === "E_SPARSE_CACHE_VOID") {
@@ -310,7 +330,10 @@ export class LeadCompactionHost implements LeadNativeHost {
 			}
 			// Even an uncertain worker outcome is recovery-required; never issue a blind retry cut.
 			file.recovery = true;
-			return this.status(verified, "blocked", "native-recovery-required", nativeEntryId);
+			return {
+				...this.status(verified, "blocked", "native-recovery-required", nativeEntryId),
+				latestRecoveryFailure: this.recordFailure(verified.fence.sessionId, stage, error),
+			};
 		} finally {
 			this.admission.release(file);
 		}
@@ -320,30 +343,41 @@ export class LeadCompactionHost implements LeadNativeHost {
 		const fence = this.captureFence(sessionId);
 		const file = this.admission.file(fence.source);
 		const owed = this.owed.get(file.source);
-		if (!file.recovery || file.locked || !owed) throw new Error("recovery-not-ready");
+		if (!file.recovery || file.locked || !owed) {
+			const error = new Error("recovery-not-ready");
+			this.recordFailure(sessionId, "recover-ready", error);
+			throw error;
+		}
 		file.locked = true;
+		let stage: RecoveryStage = "recover-apply";
 		try {
 			if (!file.session) {
 				const result = await this.ports.coldApply(owed.verified).catch((error: { code?: string }) => {
 					if (error?.code !== "E_SPARSE_ABANDONED") throw error;
 					return undefined;
 				});
+				stage = "recover-acknowledge";
 				if (result) await this.ports.acknowledge(owed.verified.prepared, { ...result, fence, recovered: true });
 				file.recovery = false;
 				file.pendingSparse = undefined;
 				file.generation++;
 				file.revision++;
 				this.owed.delete(file.source);
+				this.failures.delete(sessionId);
 				return;
 			}
+			stage = "recover-source";
 			await this.ports.verifySource(file.source, sessionId);
+			stage = "recover-reconstruct";
 			const replacement = await this.admission.owned(file, () => this.ports.reconstruct(file.source, file.session!));
 			let abandoned = false;
+			stage = owed.verified.draft.strategy === "sparse" ? "recover-apply" : "recover-readback";
 			const recoveredId =
 				owed.verified.draft.strategy === "sparse"
 					? await this.admission.owned(file, async () => {
 							try {
 								const result = await this.ports.sparse!.apply(replacement, owed.verified);
+								stage = "recover-readback";
 								await syncNativeFile(file.source);
 								replacement.refreshContext();
 								return result.nativeEntryId;
@@ -355,12 +389,14 @@ export class LeadCompactionHost implements LeadNativeHost {
 							}
 						})
 					: appliedEntry(replacement, owed.verified.prepared);
+			stage = "recover-readback";
 			if (
 				replacement.sessionId !== sessionId ||
 				(!abandoned && owed.nativeEntryId && recoveredId !== owed.nativeEntryId)
 			)
 				throw new Error("native-recovery-mismatch");
 			await syncNativeFile(file.source);
+			stage = "recover-acknowledge";
 			if (recoveredId)
 				await this.ports.acknowledge(owed.verified.prepared, { nativeEntryId: recoveredId, fence, recovered: true });
 			this.admission.recovered(file, replacement);
@@ -368,8 +404,10 @@ export class LeadCompactionHost implements LeadNativeHost {
 			this.admission.owned(file, () => this.attach(replacement));
 			this.ports.invalidate(replacement);
 			this.owed.delete(file.source);
+			this.failures.delete(sessionId);
 		} catch (error) {
 			file.recovery = true;
+			this.recordFailure(sessionId, stage, error);
 			throw error;
 		} finally {
 			this.admission.release(file);

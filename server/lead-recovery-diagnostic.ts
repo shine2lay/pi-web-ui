@@ -70,6 +70,10 @@ export function readRecoveryDiagnostic(value: unknown): RecoveryDiagnostic | und
 		return undefined;
 	return Object.freeze({ stage: stage as RecoveryStage, cause: cause as RecoveryCause, observedAt });
 }
+/** Read a worker Error's metadata without invoking accessors or proxy traps outside the codec. */
+export function readRecoveryFailure(error: unknown): RecoveryDiagnostic | undefined {
+	return readRecoveryDiagnostic(own(error, "latestRecoveryFailure"));
+}
 /** Only an exact own static message maps to a code. No coercion, substring matching, stack or payload. */
 export function formatRecoveryDiagnostic(stage: RecoveryStage, error: unknown, observedAt: string): RecoveryDiagnostic {
 	const message = own(error, "message");
