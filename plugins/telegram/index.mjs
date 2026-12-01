@@ -1946,7 +1946,7 @@ export function createPoller({
 	storage,
 	offsetKey = "offset",
 	onUpdate,
-	captureTicketReply,
+	captureTicketReply = (_update) => false,
 	onStatus = ignore,
 	onFatal = ignore,
 	log = ignore,

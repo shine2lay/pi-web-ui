@@ -1,7 +1,5 @@
 import { expect, it } from "vitest";
-// @ts-expect-error shipped ES module
 import { ticketChannel } from "../../plugins/telegram/piworks-tickets.mjs";
-// @ts-expect-error shipped ES module
 import { isOwnerMessage } from "../../plugins/telegram/index.mjs";
 it("persists only explicitly threaded private-owner replies before offset commit and replays the same answer key", async () => {
 	const store = new Map(),

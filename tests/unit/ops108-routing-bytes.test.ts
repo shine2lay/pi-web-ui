@@ -74,6 +74,6 @@ describe("Ops108 baseline", () => {
 		// Was fc40ca09….
 		// piWorks: only a personally bound reply to a stored bot message may be captured before the old offset commit.
 		// The existing role chat/turn routing functions are unchanged; see piworks-telegram.test.ts.
-		expect(sha("plugins/telegram/index.mjs")).toBe("368ae599f9e825dd2c0ed99046b1131c3dd08ab5edb24962ce8334923f342eab");
+		expect(sha("plugins/telegram/index.mjs")).toBe("9cb8028a25abf377f5de704f28f2a92b83b0343cc0ae6ec69412faa9b71ac2ca");
 	});
 });
