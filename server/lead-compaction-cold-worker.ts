@@ -7,10 +7,13 @@ import { createHash } from "node:crypto";
 import { setImmediate as yieldTurn } from "node:timers/promises";
 import type { VerifiedCommit } from "./lead-compaction-contract.js";
 import type { ColdNativeConfig } from "./lead-compaction-cold.js";
-import type { RecoveryStage } from "./lead-recovery-diagnostic.js";
+import type { RecoveryPortTracker, RecoveryStage } from "./lead-recovery-diagnostic.js";
 const extension = import.meta.url.endsWith(".ts") ? ".ts" : ".js";
-const { formatRecoveryDiagnostic } = await import(`./lead-recovery-diagnostic${extension}`);
+const { createRecoveryPortTracker, formatRecoveryDiagnostic, ownErrorCode } = await import(
+	`./lead-recovery-diagnostic${extension}`
+);
 let stage: RecoveryStage = "cold-start";
+let portTracker: RecoveryPortTracker | undefined;
 const { config, verified, details } = workerData as {
 	config: ColdNativeConfig;
 	verified: VerifiedCommit;
@@ -131,47 +134,53 @@ async function apply() {
 				.map((r: { cursor: number }) => r.cursor),
 		);
 		if (archived.size !== app.folds.length) throw new Error("cold-sparse-receipts-missing");
-		const result = await sparse.applySparseNative(app, {
-			sessionId: () => manager.getSessionId(),
-			branch: () => manager.getBranch(),
-			projection: () => manager.buildSessionProjection().entries,
-			leafId: () => manager.getLeafId(),
-			get: (id: string) => manager.getEntry(id),
-			authorize,
-			append: (op: {
-				type: string;
-				targetId?: string;
-				replacement?: unknown;
-				customType?: string;
-				content?: string;
-				display?: boolean;
-				details?: unknown;
-				data?: unknown;
-			}) => {
-				if (op.type === "context_edit" && typeof op.targetId === "string" && op.replacement === null)
-					return manager.appendContextEdit(op.targetId, null);
-				if (op.type === "custom" && typeof op.customType === "string")
-					return manager.appendCustomEntry(op.customType, op.data);
-				if (
-					op.type === "custom_message" &&
-					typeof op.customType === "string" &&
-					typeof op.content === "string" &&
-					typeof op.display === "boolean"
-				)
-					return manager.appendCustomMessageEntry(op.customType, op.content, op.display, op.details);
-				throw new Error("unsupported-sparse-native-operation");
-			},
-			sync: () => sync(fence.source),
-			verifyPrefix: (bytes: number, digest: string) => prefix(fence.source, bytes, digest),
-			yield: () => yieldTurn(),
-			// §4n R5: the one canonical progress writer; a cold application has no live session to pause for.
-			progress: async (cursor: number, nativeId: string) =>
-				plans.appendSparseNativeProgress(config.planPath, expected, { phase: "native", cursor, nativeId }),
-			started: () => plans.sparseNativeStarted(config.planPath, app.id),
-			pause: async () => false,
-			abandon: async (cursor: number, reason: string) =>
-				plans.appendSparseNativeProgress(config.planPath, expected, { phase: "abandoned", cursor, reason }),
-		});
+		const tracker: RecoveryPortTracker = createRecoveryPortTracker();
+		portTracker = tracker;
+		const result = await sparse.applySparseNative(
+			app,
+			tracker.wrap({
+				sessionId: () => manager.getSessionId(),
+				branch: () => manager.getBranch(),
+				projection: () => manager.buildSessionProjection().entries,
+				leafId: () => manager.getLeafId(),
+				get: (id: string) => manager.getEntry(id),
+				authorize,
+				append: (op: {
+					type: string;
+					targetId?: string;
+					replacement?: unknown;
+					customType?: string;
+					content?: string;
+					display?: boolean;
+					details?: unknown;
+					data?: unknown;
+				}) => {
+					if (op.type === "context_edit" && typeof op.targetId === "string" && op.replacement === null)
+						return manager.appendContextEdit(op.targetId, null);
+					if (op.type === "custom" && typeof op.customType === "string")
+						return manager.appendCustomEntry(op.customType, op.data);
+					if (
+						op.type === "custom_message" &&
+						typeof op.customType === "string" &&
+						typeof op.content === "string" &&
+						typeof op.display === "boolean"
+					)
+						return manager.appendCustomMessageEntry(op.customType, op.content, op.display, op.details);
+					throw new Error("unsupported-sparse-native-operation");
+				},
+				sync: () => sync(fence.source),
+				verifyPrefix: (bytes: number, digest: string) => prefix(fence.source, bytes, digest),
+				yield: () => yieldTurn(),
+				// §4n R5: the one canonical progress writer; a cold application has no live session to pause for.
+				progress: async (cursor: number, nativeId: string) =>
+					plans.appendSparseNativeProgress(config.planPath, expected, { phase: "native", cursor, nativeId }),
+				started: () => plans.sparseNativeStarted(config.planPath, app.id),
+				pause: async () => false,
+				abandon: async (cursor: number, reason: string) =>
+					plans.appendSparseNativeProgress(config.planPath, expected, { phase: "abandoned", cursor, reason }),
+			}),
+		);
+		portTracker = undefined;
 		stage = "cold-readback";
 		await sync(fence.source);
 		const reopened = SessionManager.open(fence.source);
@@ -227,13 +236,17 @@ async function apply() {
 }
 apply().then(
 	(result) => parentPort!.postMessage({ result }),
-	(error) =>
+	(error) => {
+		const abandoned = ownErrorCode(error) === "E_SPARSE_ABANDONED";
 		parentPort!.postMessage({
-			error: error?.code === "E_SPARSE_ABANDONED" ? "E_SPARSE_ABANDONED" : "cold-native-recovery-required",
-			...(error?.code === "E_SPARSE_ABANDONED"
+			error: abandoned ? "E_SPARSE_ABANDONED" : "cold-native-recovery-required",
+			...(abandoned
 				? {}
 				: {
-						latestRecoveryFailure: formatRecoveryDiagnostic(stage, error, new Date().toISOString()),
+						latestRecoveryFailure: formatRecoveryDiagnostic(stage, error, new Date().toISOString(), {
+							port: portTracker?.portFor(error),
+						}),
 					}),
-		}),
+		});
+	},
 );

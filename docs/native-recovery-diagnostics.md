@@ -13,9 +13,9 @@ Installed 5b2b5567 and source 8e3d475f have identical host/checks/cold-worker/co
 ## Contract
 
 Canonical SDK-free codec: `server/lead-recovery-diagnostic.ts`.
-`RecoveryDiagnostic = { stage: RecoveryStage, cause: RecoveryCause, observedAt: string }`.
-Closed enums and exact static-message mapping live ONLY in that module. UNKNOWN is intentional;
-never derive a code from substring matching, stack, error name, arbitrary errno or coercion.
+`RecoveryDiagnostic = { stage: RecoveryStage, cause: RecoveryCause, observedAt: string, branch?: RecoveryBranch, port?: RecoveryPort }`.
+Closed enums, own-data `code` / absent-`code` exact static-message mapping, and the shared sparse-port diagnostic wrapper (`createRecoveryPortTracker`) live ONLY in that module. `branch` is `cold | loaded` (selected once at `LeadCompactionHost.recover`'s `if (!file.session)`, omitted before that choice); `port` is one of the 14 sparse port literals (`authorize`, `verifyPrefix`, `sessionId`, `branch`, `projection`, `leafId`, `get`, `append`, `sync`, `progress`, `started`, `prefixDigests`, `pause`, `abandon`), recorded only when `Object.is` matches the propagated error without awaiting synchronous ports or mutating errors/kernels. Validated inner worker stage/cause/time/port is preserved and enriched with actual outer `branch`; `projectLeadStatus` projects validated `latestRecoveryFailure` for scheduled checks. UNKNOWN is intentional;
+never derive a code from substring matching, stack, error name, arbitrary errno or coercion, and any present unknown/non-string/accessor own `code` yields UNKNOWN without message fallback.
 Timestamp is canonical UTC ISO milliseconds, observed by the server at the failing boundary.
 No historical timestamp reconstruction. Existing Status.at and ordinary journal timing unchanged.
 `Status.latestRecoveryFailure?` is optional diagnostic metadata, not a native journal schema.

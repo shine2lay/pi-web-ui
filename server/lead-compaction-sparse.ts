@@ -3,6 +3,7 @@ import type { Fence, Prepared, VerifiedCommit } from "./lead-compaction-contract
 import type { LeadSparseHostPorts } from "./lead-compaction-host.js";
 import { performance } from "node:perf_hooks";
 import { syncNativeFile } from "./lead-compaction-native.js";
+import { createRecoveryPortTracker } from "./lead-recovery-diagnostic.js";
 
 /** §4n entry and finish inside the bound: OpenViking's running prefix digest cache, one per live session object. */
 export interface SparsePrefixCacheLike {
@@ -101,7 +102,7 @@ export function createSparseHostPorts(options: {
 				session.sessionManager.getBranch(),
 			);
 		},
-		async apply(session: AgentSession, verified, pause, stages) {
+		async apply(session: AgentSession, verified, pause, stages, portTracker) {
 			const app = application(verified),
 				manager = session.sessionManager;
 			const expected = () => {
@@ -126,63 +127,66 @@ export function createSparseHostPorts(options: {
 					throw new Error("sparse-authority-drift");
 			};
 			await authorize();
+			const tracker = portTracker ?? createRecoveryPortTracker();
 			const timed = <P extends Record<string, unknown>>(port: P) => (stages ? stages.wrap(port) : port);
 			const applied = await library.applySparseNative(
 				app,
-				timed({
-					sessionId: () => session.sessionId,
-					branch: () => manager.getBranch(),
-					projection: () => manager.buildSessionProjection().entries,
-					leafId: () => manager.getLeafId(),
-					get: (id: string) => manager.getEntry(id),
-					append: (draft: {
-						type: string;
-						targetId?: string;
-						replacement?: unknown;
-						customType?: string;
-						content?: string;
-						display?: boolean;
-						details?: unknown;
-						data?: Record<string, unknown>;
-					}) => {
-						if (draft.type === "context_edit" && typeof draft.targetId === "string" && draft.replacement === null)
-							return manager.appendContextEdit(draft.targetId, null);
-						if (draft.type === "custom" && typeof draft.customType === "string")
-							return manager.appendCustomEntry(draft.customType, draft.data);
-						if (
-							draft.type === "custom_message" &&
-							typeof draft.customType === "string" &&
-							typeof draft.content === "string" &&
-							typeof draft.display === "boolean"
-						)
-							return manager.appendCustomMessageEntry(draft.customType, draft.content, draft.display, draft.details);
-						throw new Error("unsupported-sparse-native-operation");
-					},
-					sync: () => syncNativeFile(verified.fence.source),
-					verifyPrefix: (bytes: number, hash: string) =>
-						options.verifyPrefix(verified.fence.source, session.sessionId, bytes, hash),
-					authorize,
-					progress: async (cursor: number, nativeId: string) =>
-						library.appendSparseNativeProgress(options.planPath, expected(), { phase: "native", cursor, nativeId }),
-					started: () => {
-						const facts = stages?.isEntry ? {} : undefined;
-						try {
-							return library.sparseNativeStarted(options.planPath, verified.prepared.planId, facts);
-						} finally {
-							if (facts) stages?.entryJournal(facts);
-						}
-					},
-					pause: (final: boolean) => pause?.(final) ?? Promise.resolve(false),
-					// Live slices read the running cache; recovery (no pause port) keeps the full pass under its hold.
-					...(pause
-						? {
-								prefixDigests: (branch: readonly unknown[], lengths: readonly number[]) =>
-									cacheOf(session).digests(keyOf(session), branch, lengths),
+				timed(
+					tracker.wrap({
+						sessionId: () => session.sessionId,
+						branch: () => manager.getBranch(),
+						projection: () => manager.buildSessionProjection().entries,
+						leafId: () => manager.getLeafId(),
+						get: (id: string) => manager.getEntry(id),
+						append: (draft: {
+							type: string;
+							targetId?: string;
+							replacement?: unknown;
+							customType?: string;
+							content?: string;
+							display?: boolean;
+							details?: unknown;
+							data?: Record<string, unknown>;
+						}) => {
+							if (draft.type === "context_edit" && typeof draft.targetId === "string" && draft.replacement === null)
+								return manager.appendContextEdit(draft.targetId, null);
+							if (draft.type === "custom" && typeof draft.customType === "string")
+								return manager.appendCustomEntry(draft.customType, draft.data);
+							if (
+								draft.type === "custom_message" &&
+								typeof draft.customType === "string" &&
+								typeof draft.content === "string" &&
+								typeof draft.display === "boolean"
+							)
+								return manager.appendCustomMessageEntry(draft.customType, draft.content, draft.display, draft.details);
+							throw new Error("unsupported-sparse-native-operation");
+						},
+						sync: () => syncNativeFile(verified.fence.source),
+						verifyPrefix: (bytes: number, hash: string) =>
+							options.verifyPrefix(verified.fence.source, session.sessionId, bytes, hash),
+						authorize,
+						progress: async (cursor: number, nativeId: string) =>
+							library.appendSparseNativeProgress(options.planPath, expected(), { phase: "native", cursor, nativeId }),
+						started: () => {
+							const facts = stages?.isEntry ? {} : undefined;
+							try {
+								return library.sparseNativeStarted(options.planPath, verified.prepared.planId, facts);
+							} finally {
+								if (facts) stages?.entryJournal(facts);
 							}
-						: {}),
-					abandon: async (cursor: number, reason: string) =>
-						library.appendSparseNativeProgress(options.planPath, expected(), { phase: "abandoned", cursor, reason }),
-				}),
+						},
+						pause: (final: boolean) => pause?.(final) ?? Promise.resolve(false),
+						// Live slices read the running cache; recovery (no pause port) keeps the full pass under its hold.
+						...(pause
+							? {
+									prefixDigests: (branch: readonly unknown[], lengths: readonly number[]) =>
+										cacheOf(session).digests(keyOf(session), branch, lengths),
+								}
+							: {}),
+						abandon: async (cursor: number, reason: string) =>
+							library.appendSparseNativeProgress(options.planPath, expected(), { phase: "abandoned", cursor, reason }),
+					}),
+				),
 			);
 			// The validated, hash-bound plan's own estimate: the same figure E reports while archiving.
 			return { nativeEntryId: applied.nativeEntryId, afterEstimate: app.afterEstimate };

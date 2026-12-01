@@ -1,4 +1,5 @@
 import type { LeadState, Status } from "./lead-compaction-contract.js";
+import { readRecoveryFailure } from "./lead-recovery-diagnostic.js";
 
 const states = new Set<LeadState>([
 	"checking",
@@ -57,5 +58,7 @@ export function projectLeadStatus(value: Status, home: { sessionId: string; role
 		throw new Error("E_LEAD_STATUS");
 	}
 	if (value.state === "applied" && !value.nativeEntryId) throw new Error("E_LEAD_STATUS");
+	const latestRecoveryFailure = readRecoveryFailure(value);
+	if (latestRecoveryFailure) result.latestRecoveryFailure = latestRecoveryFailure;
 	return Object.freeze(result) as unknown as Status;
 }

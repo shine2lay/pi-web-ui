@@ -10,6 +10,11 @@ Fork of [`xing-shuyin/pi-web-ui`](https://github.com/xing-shuyin/pi-web-ui) (MIT
 
 上游节奏很快（一天两三个版本），不必追每个 tag：按需（想要某个修复/功能时）或每周同步一次即可。
 
+## lead-recovery-diagnostics: close branch, static cause and sparse port metadata
+
+- `local` (Ops #1205, Architecture `rm-1e39cad3`). Extends `server/lead-recovery-diagnostic.ts` with optional closed `branch` (`cold | loaded`), optional closed `port` (the 14 sparse port literals), inspected static own-data `code` and absent-`code` exact static-message causes, and one shared synchronous/async sparse-port tracker (`createRecoveryPortTracker`), plus `projectLeadStatus` projection so scheduled retries surface bounded metadata. Legacy 3-field records stay valid; no recovery behavior, port call order/count, error identity or journal schema changes. Tests: `tests/unit/lead-recovery-closed-diagnostics.test.ts`.
+- Undo: revert this diagnostic-only patch through the supported paired release path; legacy 3-field consumers remain compatible and all pending plans, archives, holds and authority stay untouched.
+
 ## piworks-ticket-replies: optional owner-bound Telegram replies
 
 The existing poller captures only replies to recorded piWorks bot messages from its configured private owner. A local journal precedes the offset commit; piWorks owns ticket answers. Without the bridge key path the integration is off. Normal role and approval routing are unchanged. See `tests/unit/piworks-telegram.test.ts`.

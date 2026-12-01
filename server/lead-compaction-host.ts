@@ -6,9 +6,12 @@ import { appliedEntry, nativeDetails, syncNativeFile, validateDraft } from "./le
 import { fenceSession } from "./lead-compaction-session.js";
 import { formatHoldStages, HoldStageTimer } from "./lead-compaction-stages.js";
 import {
-	formatRecoveryDiagnostic,
-	readRecoveryFailure,
+	createRecoveryPortTracker,
+	ownErrorCode,
+	resolveRecoveryDiagnostic,
+	type RecoveryBranch,
 	type RecoveryDiagnostic,
+	type RecoveryPortTracker,
 	type RecoveryStage,
 } from "./lead-recovery-diagnostic.js";
 
@@ -23,6 +26,8 @@ export interface LeadSparseHostPorts {
 		pause?: (final: boolean) => Promise<boolean>,
 		/** Ops #1179: times the kernel's port calls per held slice (log only). */
 		stages?: HoldStageTimer,
+		/** Closed diagnostic port tracker for this single apply invocation. */
+		ports?: RecoveryPortTracker,
 	): Promise<{ nativeEntryId: string; afterEstimate?: number }>;
 	findApplied(session: AgentSession, verified: VerifiedCommit): string | undefined;
 	/** §4n released pass: fill or extend the session's running prefix cache while the file is NOT held; returns ms. */
@@ -62,8 +67,17 @@ export class LeadCompactionHost implements LeadNativeHost {
 	latestRecoveryFailure(sessionId: string): RecoveryDiagnostic | undefined {
 		return this.failures.get(sessionId);
 	}
-	private recordFailure(sessionId: string, stage: RecoveryStage, error: unknown): RecoveryDiagnostic {
-		const diagnostic = readRecoveryFailure(error) ?? formatRecoveryDiagnostic(stage, error, new Date().toISOString());
+	private recordFailure(
+		sessionId: string,
+		stage: RecoveryStage,
+		error: unknown,
+		branch?: RecoveryBranch,
+		portTracker?: RecoveryPortTracker,
+	): RecoveryDiagnostic {
+		const diagnostic = resolveRecoveryDiagnostic(stage, error, new Date().toISOString(), {
+			branch,
+			port: portTracker?.portFor(error),
+		});
 		this.failures.set(sessionId, diagnostic);
 		return diagnostic;
 	}
@@ -211,6 +225,7 @@ export class LeadCompactionHost implements LeadNativeHost {
 		let nativeEntryId: string | undefined;
 		let afterEstimate: number | undefined;
 		let stage: RecoveryStage = "host-apply";
+		let portTracker: RecoveryPortTracker | undefined;
 		try {
 			// Final scalar CAS and native pair deliberately contain NO await.
 			if (!sameFence(verified.fence, this.captureFence(verified.fence.sessionId)))
@@ -226,12 +241,15 @@ export class LeadCompactionHost implements LeadNativeHost {
 				this.admission.beginSlice(file, began);
 				try {
 					nativeEntryId = await this.admission.owned(file, async () => {
+						portTracker = createRecoveryPortTracker();
 						const result = await this.ports.sparse!.apply(
 							session,
 							verified,
 							(final) => this.pauseSlice(file, session, holds, final, stages),
 							stages,
+							portTracker,
 						);
+						portTracker = undefined;
 						stage = "host-finish";
 						await stages.time("hostFinish", async () => {
 							await syncNativeFile(file.source);
@@ -313,14 +331,14 @@ export class LeadCompactionHost implements LeadNativeHost {
 			this.failures.delete(verified.fence.sessionId);
 			return this.status(verified, "applied", undefined, nativeEntryId, afterEstimate);
 		} catch (error) {
-			if ((error as { code?: string }).code === "E_SPARSE_CACHE_VOID") {
+			if (ownErrorCode(error) === "E_SPARSE_CACHE_VOID") {
 				// §4n: the running cache was void when checked, before any write or journal record of this hold. Not a
 				// conflict and never a recovery hold: release as before the hold; the next check runs a released pass first.
 				file.recovery = sparseRecovery;
 				this.owed.delete(file.source);
 				return this.status(verified, "waiting_busy", "prefix-cache-void");
 			}
-			if ((error as { code?: string }).code === "E_SPARSE_ABANDONED") {
+			if (ownErrorCode(error) === "E_SPARSE_ABANDONED") {
 				// §4n: one journal record was written; the chat is released as it is, never held or adopted.
 				file.recovery = false;
 				file.pendingSparse = undefined;
@@ -332,7 +350,7 @@ export class LeadCompactionHost implements LeadNativeHost {
 			file.recovery = true;
 			return {
 				...this.status(verified, "blocked", "native-recovery-required", nativeEntryId),
-				latestRecoveryFailure: this.recordFailure(verified.fence.sessionId, stage, error),
+				latestRecoveryFailure: this.recordFailure(verified.fence.sessionId, stage, error, undefined, portTracker),
 			};
 		} finally {
 			this.admission.release(file);
@@ -355,11 +373,13 @@ export class LeadCompactionHost implements LeadNativeHost {
 			throw error;
 		}
 		file.locked = true;
+		const branch: RecoveryBranch = !file.session ? "cold" : "loaded";
 		let stage: RecoveryStage = "recover-apply";
+		let portTracker: RecoveryPortTracker | undefined;
 		try {
-			if (!file.session) {
-				const result = await this.ports.coldApply(owed.verified).catch((error: { code?: string }) => {
-					if (error?.code !== "E_SPARSE_ABANDONED") throw error;
+			if (branch === "cold") {
+				const result = await this.ports.coldApply(owed.verified).catch((error: unknown) => {
+					if (ownErrorCode(error) !== "E_SPARSE_ABANDONED") throw error;
 					return undefined;
 				});
 				stage = "recover-acknowledge";
@@ -382,14 +402,22 @@ export class LeadCompactionHost implements LeadNativeHost {
 				owed.verified.draft.strategy === "sparse"
 					? await this.admission.owned(file, async () => {
 							try {
-								const result = await this.ports.sparse!.apply(replacement, owed.verified);
+								portTracker = createRecoveryPortTracker();
+								const result = await this.ports.sparse!.apply(
+									replacement,
+									owed.verified,
+									undefined,
+									undefined,
+									portTracker,
+								);
+								portTracker = undefined;
 								stage = "recover-readback";
 								await syncNativeFile(file.source);
 								replacement.refreshContext();
 								return result.nativeEntryId;
 							} catch (error) {
 								// §4n: abandoned (journal record written): bind the rebuilt home as it is, never hold it.
-								if ((error as { code?: string }).code !== "E_SPARSE_ABANDONED") throw error;
+								if (ownErrorCode(error) !== "E_SPARSE_ABANDONED") throw error;
 								abandoned = true;
 								return undefined;
 							}
@@ -413,7 +441,7 @@ export class LeadCompactionHost implements LeadNativeHost {
 			this.failures.delete(sessionId);
 		} catch (error) {
 			file.recovery = true;
-			this.recordFailure(sessionId, stage, error);
+			this.recordFailure(sessionId, stage, error, branch, portTracker);
 			throw error;
 		} finally {
 			this.admission.release(file);
