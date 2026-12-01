@@ -84,6 +84,20 @@ describe("closed recovery diagnostic codec, cause map, and descriptor safety", (
 		expect(readRecoveryDiagnostic(Object.create({ ...base, branch: "loaded", port: "append" }))).toBeUndefined();
 	});
 
+	it("rejects revoked diagnostic proxies without replacing the original failure", () => {
+		const record = Proxy.revocable({}, {});
+		record.revoke();
+		expect(readRecoveryDiagnostic(record.proxy)).toBeUndefined();
+		const original = Object.assign(new Error("unmapped"), { latestRecoveryFailure: record.proxy });
+		expect(diag.readRecoveryFailure(original)).toBeUndefined();
+		expect(diag.resolveRecoveryDiagnostic("recover-apply", original, AT)).toEqual({
+			stage: "recover-apply",
+			cause: "UNKNOWN",
+			observedAt: AT,
+		});
+		expect(readRecoveryDiagnostic([])).toBeUndefined();
+	});
+
 	it("maps inspected static own-data codes and absent-code static messages, blocking fallback when own code is present", () => {
 		const codeCases = [
 			["E_SPARSE_NATIVE_CONFLICT", "E_SPARSE_NATIVE_CONFLICT"],

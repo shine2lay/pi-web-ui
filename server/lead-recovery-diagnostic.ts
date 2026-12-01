@@ -207,7 +207,12 @@ function contextFields(context?: RecoveryDiagnosticContext): {
 
 /** Rebuild, never spread, transport input. Unknown/invalid present enum/time means no trusted diagnostic. */
 export function readRecoveryDiagnostic(value: unknown): RecoveryDiagnostic | undefined {
-	if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+	if (!value || typeof value !== "object") return undefined;
+	try {
+		if (Array.isArray(value)) return undefined;
+	} catch {
+		return undefined;
+	}
 	const stage = ownProp(value, "stage"),
 		cause = ownProp(value, "cause"),
 		observedAt = ownProp(value, "observedAt"),
