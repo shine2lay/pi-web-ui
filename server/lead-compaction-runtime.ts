@@ -1,3 +1,4 @@
+import { withOpenPhase } from "./open-phase.js";
 import {
 	SessionManager as NativeSessionManager,
 	createAgentSessionRuntime as createNativeRuntime,
@@ -75,8 +76,8 @@ export async function createFencedSession(
 	create: () => Promise<CreateAgentSessionRuntimeResult>,
 ): Promise<CreateAgentSessionRuntimeResult> {
 	const source = manager.getSessionFile();
-	if (!source || !isAbsolute(source)) return create();
-	await recoveryPreflight?.(source);
+	if (!source || !isAbsolute(source)) return withOpenPhase("session-factory", create);
+	await withOpenPhase("recovery-preflight", async () => recoveryPreflight?.(source));
 	trackNativeManager(manager);
 	const file = nativeLeadAdmission.file(source);
 	nativeLeadAdmission.assertReadable(source);
@@ -89,7 +90,7 @@ export async function createFencedSession(
 	file.opening++;
 	file.generation++;
 	try {
-		const created = await create();
+		const created = await withOpenPhase("session-factory", create);
 		fenceSession(created.session, nativeLeadAdmission);
 		return created;
 	} finally {
@@ -117,7 +118,7 @@ export function fenceRuntime(runtime: AgentSessionRuntime): AgentSessionRuntime 
 						await nativeLeadAdmission.available(file);
 					if (method === "switchSession" && typeof args[0] === "string") {
 						const targetSource = resolve(args[0]);
-						await recoveryPreflight?.(targetSource);
+						await withOpenPhase("recovery-preflight", async () => recoveryPreflight?.(targetSource));
 						target = nativeLeadAdmission.file(targetSource);
 						target.opening++;
 						target.generation++;
@@ -179,7 +180,7 @@ export class NativeRecoveryHeldError extends Error {
 export async function withNativeOpen<T>(source: string, operation: () => Promise<T>): Promise<T> {
 	if (!isAbsolute(source) || !existsSync(source)) return operation(); // Non-native/missing targets retain the host's normal validation path.
 	try {
-		await recoveryPreflight?.(resolve(source));
+		await withOpenPhase("recovery-preflight", async () => recoveryPreflight?.(resolve(source)));
 	} catch (cause) {
 		throw new NativeRecoveryHeldError(cause);
 	}

@@ -1,3 +1,4 @@
+import { withOpenPhase } from "./open-phase.js";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { ClientSession } from "./agent-service.js";
@@ -122,9 +123,9 @@ export async function ensureLeadRecoveryBeforeOpen(source: string): Promise<void
 	if (!home) return; // Ordinary/assigned worker sessions never acquire lead recovery authority.
 	if (stopped) throw new Error("lead-recovery-stopped");
 	const existing = opening.get(source);
-	if (existing) return existing;
+	if (existing) return withOpenPhase("recovery-existing", () => existing);
 	const operation = (async () => {
-		await startLeadCompaction();
+		await withOpenPhase("startup", () => startLeadCompaction());
 		if (!host || !checks || !inspect) throw new Error("lead-recovery-unavailable");
 		const file = nativeLeadAdmission.file(source);
 		if (file.session && !file.recovery) {
@@ -136,20 +137,22 @@ export async function ensureLeadRecoveryBeforeOpen(source: string): Promise<void
 		const previousFailure = host.latestRecoveryFailure(home.sessionId);
 		let recovering = false;
 		try {
-			const pending = await inspect(source, home.sessionId);
+			const pending = await withOpenPhase("cold-inspect", () => inspect!(source, home.sessionId));
 			pendingObserved = pending.length > 0;
 			if (pending.length > 1) throw new Error("multiple-pending-native-applications");
 			if (!pending.length) {
 				if (file.recovery) {
 					recovering = true;
-					await host.recover(home.sessionId);
+					await withOpenPhase("host-recover", () => host!.recover(home.sessionId));
 				}
 				openFailures.delete(home.sessionId);
 				return;
 			}
 			host.markSparsePending(home.sessionId, pending[0]);
 			recovering = true;
-			const result = await checks.recoverPending(home.sessionId, pending[0].applicationId, pending[0].applicationHash);
+			const result = await withOpenPhase("recover-pending", () =>
+				checks!.recoverPending(home.sessionId, pending[0].applicationId, pending[0].applicationHash),
+			);
 			latest = readRecoveryDiagnostic(result.latestRecoveryFailure);
 			// §4n: an abandoned application released the chat as it is; the open goes ahead.
 			const abandoned = result.state === "blocked" && result.errorCode === "sparse-abandoned";
