@@ -23,6 +23,7 @@ import {
 	renderSignature,
 	stuckTask,
 } from "./question-identity.mjs";
+import { piWorksClient, ticketChannel, ticketJournal } from "./piworks-tickets.mjs";
 import { webOnlyNotice } from "./web-only.mjs";
 
 export {
@@ -1945,6 +1946,7 @@ export function createPoller({
 	storage,
 	offsetKey = "offset",
 	onUpdate,
+	captureTicketReply,
 	onStatus = ignore,
 	onFatal = ignore,
 	log = ignore,
@@ -1979,13 +1981,14 @@ export function createPoller({
 				backoff = BACKOFF_MIN_MS;
 				onStatus("listening");
 				for (const u of Array.isArray(updates) ? updates : []) {
+					const captured = captureTicketReply?.(u);
 					const id = Number(u?.update_id);
 					if (Number.isFinite(id) && id >= offset) {
 						offset = id + 1;
 						storage.set(offsetKey, offset);
 					}
 					try {
-						await onUpdate(u);
+						if (!captured) await onUpdate(u);
 					} catch (err) {
 						log("warn", `telegram: an update failed: ${err?.message ?? err}`);
 					}
@@ -2893,6 +2896,8 @@ export default {
 				/* ignore */
 			}
 			clearInterval(c.timer);
+			clearInterval(c.ticketTimer);
+			c.tickets?.close();
 			c.poller?.stop();
 			c.bridge?.close();
 			c.chat?.close();
@@ -2972,7 +2977,14 @@ export default {
 			c.offAsks = host.asks.on((ev) => bridge.onAskEvent(ev));
 			// reconnect-trace: the "Reconnecting" episodes the owner asked to hear about (Ops #157).
 			c.offConn = host.connNotices?.on?.(createConnNotifier({ api, ownerId, storage: host.storage, log })) ?? null;
+			const ticketCall = piWorksClient(process.env.PIWORKS_TG_BRIDGE_KEY_FILE);
+			if (ticketCall) {
+				c.tickets = ticketChannel({ call: ticketCall, api, storage: ticketJournal(process.env.PIWORKS_TG_BRIDGE_KEY_FILE), bot: botId, owner: ownerId, isOwner: isOwnerMessage, escapeHtml });
+				c.ticketTimer = setInterval(() => {void c.tickets.tick().catch(() => log('warn','piWorks ticket bridge unavailable'));}, 15000);
+				c.ticketTimer.unref?.();
+			}
 			c.poller = createPoller({
+				captureTicketReply: (update) => c.tickets?.capture(update),
 				api,
 				storage: host.storage,
 				onUpdate: (u) => bridge.handleUpdate(u),

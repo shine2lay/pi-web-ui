@@ -10,6 +10,10 @@ Fork of [`xing-shuyin/pi-web-ui`](https://github.com/xing-shuyin/pi-web-ui) (MIT
 
 上游节奏很快（一天两三个版本），不必追每个 tag：按需（想要某个修复/功能时）或每周同步一次即可。
 
+## piworks-ticket-replies: optional owner-bound Telegram replies
+
+The existing poller captures only replies to recorded piWorks bot messages from its configured private owner. A local journal precedes the offset commit; piWorks owns ticket answers. Without the bridge key path the integration is off. Normal role and approval routing are unchanged. See `tests/unit/piworks-telegram.test.ts`.
+
 ## lead-recovery-diagnostics: retain closed failure metadata without changing recovery
 
 - `local` (Ops #1199/#1200). One SDK-free codec carries latest observed stage/cause/time through existing host/checks/cold-worker paths. No error payload serialization, new operator, recovery decision, native writer or journal schema change. Contract and hypothesis: `docs/native-recovery-diagnostics.md`.
