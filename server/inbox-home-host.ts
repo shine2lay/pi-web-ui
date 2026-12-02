@@ -24,8 +24,11 @@ import { samePath } from "./identities.js";
 import type { RoleMessageGuardSendResult } from "./role-message-guard-host.js";
 
 type Home = { id: string; homeChat?: string | null };
-/** Ops #1180: how long a send waits for the HOME inbox start after a restart before it is refused. */
-export const HOME_INBOX_START_WAIT_MS = 120_000;
+/** Ops #1180/#1231: backstop for how long a send waits for the HOME inbox start after a restart before it is
+ *  refused. The start only begins after the restart's carry-on and queue chats (index.ts), which took up to
+ *  532 s in the week to 12-02; a send needed up to 399 s. 30 min is 3x that p100 and only guards a hung start. */
+export const HOME_INBOX_START_WAIT_MS = 30 * 60_000;
+const sinceServerStart = () => Math.round(process.uptime() * 1000);
 let service: InboxHomeHost | undefined;
 export function configureInboxHome(host: InboxHomeHost | undefined): void {
 	service = host;
@@ -59,10 +62,15 @@ export class InboxHomeHost {
 	private readonly startAttempt = new Promise<void>((resolve) => (this.startSettled = resolve));
 	/** The guard must recover before inbox intents can be qualified. */
 	async startWithGuard(changed: () => void): Promise<void> {
+		const began = sinceServerStart();
+		let guardMs = 0;
+		const timing = () => `in ${sinceServerStart()} ms after server start (began at ${began} ms; guard ${guardMs} ms)`;
 		try {
-			await this.ports.guard.start();
+			await this.ports.guard.start().finally(() => (guardMs = sinceServerStart() - began));
 			await this.start();
+			console.log(`[home-inbox] cutover ready ${timing()}`); // Ops #1231: logged on every start
 		} catch (error) {
+			console.log(`[home-inbox] cutover failed ${timing()}: ${(error as Error)?.message ?? String(error)}`);
 			console.error("HOME inbox recovery unavailable", error);
 		} finally {
 			this.startSettled();
