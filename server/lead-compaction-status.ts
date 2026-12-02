@@ -11,6 +11,11 @@ const states = new Set<LeadState>([
 	"blocked",
 	"protected_floor",
 ]);
+const measurementSources = new Set<Status["measurementSource"]>([
+	"native-usage",
+	"calibrated-usage",
+	"current-projection",
+]);
 const numericFields = [
 	"cursor",
 	"total",
@@ -49,7 +54,7 @@ export function projectLeadStatus(value: Status, home: { sessionId: string; role
 		}
 	}
 	if (value.measurementSource !== undefined) {
-		if (value.measurementSource !== "native-usage" && value.measurementSource !== "current-projection") {
+		if (!measurementSources.has(value.measurementSource)) {
 			throw new Error("E_LEAD_STATUS");
 		}
 		result.measurementSource = value.measurementSource;

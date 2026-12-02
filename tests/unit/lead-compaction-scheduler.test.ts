@@ -109,7 +109,7 @@ describe("lead scheduler capability integration", () => {
 			afterEstimate: 50000,
 		});
 	});
-	it.each(["native-usage", "current-projection"] as const)(
+	it.each(["native-usage", "calibrated-usage", "current-projection"] as const)(
 		"projects %s accounting without recomputing it",
 		async (measurementSource) => {
 			const f = fixture(async () => ({

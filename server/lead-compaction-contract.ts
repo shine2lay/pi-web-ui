@@ -48,7 +48,8 @@ export interface Status {
 	readonly cursor?: number;
 	readonly total?: number;
 	readonly trigger?: LeadTrigger;
-	readonly measurementSource?: "native-usage" | "current-projection";
+	// Provider count; after a shrink, estimate x the home's provider/estimate ratio; or estimate (pi-openviking #1206).
+	readonly measurementSource?: "native-usage" | "calibrated-usage" | "current-projection";
 	readonly measurementRevision?: number;
 	readonly beforeEstimate?: number;
 	readonly afterEstimate?: number;
