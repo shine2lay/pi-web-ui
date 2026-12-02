@@ -34,6 +34,7 @@ let scheduler: LeadScheduler | undefined, detach: (() => void) | undefined;
 let executor: (LeadExecutor & { close(): Promise<void> }) | undefined;
 let host: LeadCompactionHost | undefined, checks: ReturnType<typeof createLeadChecks> | undefined;
 let inspect: ReturnType<typeof nativeRecoveryInspection> | undefined;
+let verifySource: ReturnType<typeof nativeSourceVerifier> | undefined;
 let startup: Promise<void> | undefined,
 	errorCode: string | undefined,
 	stopped = false;
@@ -77,7 +78,7 @@ export function startLeadCompaction(): Promise<void> {
 			const ports = ClientSession.leadCompactionPorts(
 				(prepared, result) => executor!.acknowledge(prepared, result),
 				coldNativeApply(native),
-				nativeSourceVerifier(native),
+				(verifySource = nativeSourceVerifier(native)),
 			);
 			host = createWebLeadCompactionHost(ports);
 			executor = api.createLeadExecutor(config, host, {
@@ -141,7 +142,16 @@ export async function ensureLeadRecoveryBeforeOpen(source: string): Promise<void
 			pendingObserved = pending.length > 0;
 			if (pending.length > 1) throw new Error("multiple-pending-native-applications");
 			if (!pending.length) {
-				if (file.recovery) {
+				// Ops #1234: nothing pending on disk and nothing owed (an open marked an application pending that then
+				// finished): release once the source verifies, never hold until a restart. Locked/applying/owed: recover decides.
+				const released =
+					file.recovery &&
+					!host.owes(source) &&
+					(await withOpenPhase("host-recover", () =>
+						nativeLeadAdmission.releaseUnowed(file, () => verifySource!(source, home.sessionId)),
+					));
+				if (released) console.log(`[lead-compaction] home open released an unowed recovery hold: ${home.sessionId}`);
+				else if (file.recovery) {
 					recovering = true;
 					await withOpenPhase("host-recover", () => host!.recover(home.sessionId));
 				}

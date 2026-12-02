@@ -282,6 +282,17 @@ This targets the observed cold-journal opening delay only; entry/finish hold com
 latency remain unproven until measured after the paired installation. No journal/native format changes;
 rollback to the previously installed paired release is format-compatible (never before reader A).
 
+## A hold nothing was owed for stayed until a restart (Ops #1234)
+
+12-02 08:33-10:35 PST the Systems home refused every open (`recovery-not-ready`). An open landed while the
+home's own sparse application ran; its cold inspection still saw that application pending, so the open marked
+the file recovering. The application then finished, the loaded home made the confirmation refuse
+(`native-recovery-not-confirmed`), and every later open found nothing pending, asked the host to recover and,
+the host owing nothing, was held until `pi-web-deploy restart`. Now an open that finds nothing pending and a
+hold the host owes nothing for verifies the source (`verifySource`) and releases it (log line
+`home open released an unowed recovery hold`). Still held: an owed application, a locked or applying file, a
+pending application, or a source that fails verification. Test: `tests/unit/lead-recovery-unowed-hold.test.ts`.
+
 ## Paired release and rollback
 
 Install the web orchestration and paired OpenViking executor/configuration/removal together

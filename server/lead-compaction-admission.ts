@@ -187,6 +187,20 @@ export class LeadAdmission {
 		file.locked = true;
 		return true;
 	}
+	/** Ops #1234: release a recovery hold nothing is owed for (the caller checked), only once `verify` passes; false,
+	 * hold kept, while the file is locked or applying. Waiting input runs after the release. */
+	async releaseUnowed(file: FileAdmission, verify: () => Promise<void>): Promise<boolean> {
+		if (!file.recovery || file.locked || file.applying) return false;
+		file.locked = true;
+		try {
+			await verify();
+			file.recovery = false;
+			file.pendingSparse = undefined;
+			return true;
+		} finally {
+			this.release(file);
+		}
+	}
 	/** Recovery keeps input owned. The caller has reconstructed and rebound the same home. */
 	recovered(file: FileAdmission, session: AgentSession): void {
 		if (!file.recovery || !file.locked) throw new Error("recovery-not-owned");

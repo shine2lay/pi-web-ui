@@ -356,6 +356,10 @@ export class LeadCompactionHost implements LeadNativeHost {
 			this.admission.release(file);
 		}
 	}
+	/** Ops #1234: whether an application on this file is owed (written or in flight, not yet acknowledged). */
+	owes(source: string): boolean {
+		return this.owed.has(source);
+	}
 	/** Retains the admission hold on any failure. No provider may enter through input until repaired. */
 	async recover(sessionId: string): Promise<void> {
 		let fence: Fence;
