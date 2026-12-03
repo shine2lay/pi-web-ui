@@ -1,5 +1,7 @@
 # Ops #1080: Memory opens without a passkey sign-in; edits keep theirs
 
+Historical: Ops #1236 later removed the passkey requirement for writes as well.
+
 Owner Shine, Ops home chat 2026-11-22 (m103724): "can you remove the sign in with passkey on memory? if
 they can reach pi they can ask for all of it anyways, no reason to guard it". Scope picked in
 `dr-c54a3286d823`: "Remove sign-in only, keep for edits".

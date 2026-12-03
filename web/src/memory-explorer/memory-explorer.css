@@ -1,10 +1,9 @@
 /*
  * The Memory page's styles (design #316), in cascade order: the base (tokens, header, layout, tree)
- * first, then Find and the lists, the reader with the confirm and the toast, and the owner's passkeys.
+ * first, then Find and the lists, the reader with the confirm and the toast.
  * Each later file's narrow-screen rules override the base, so the base must stay first.
  */
 
 @import "./memory-explorer-base.css";
 @import "./memory-explorer-work.css";
 @import "./memory-explorer-reader.css";
-@import "./memory-explorer-owner.css";

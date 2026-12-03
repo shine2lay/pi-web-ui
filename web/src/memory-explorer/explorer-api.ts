@@ -170,16 +170,7 @@ export interface ChangeRecord {
 }
 
 export type ExplorerErrorCode =
-	| "MEMORY_DOWN"
-	| "OWNER_ONLY"
-	/** The owner closed his passkey prompt for this change: nothing was written. */
-	| "NOT_CONFIRMED"
-	| "CHANGED_SINCE_OPENED"
-	| "LOCKED"
-	| "OUTSIDE_ROOTS"
-	| "NOT_FOUND"
-	| "UNDO_EXPIRED"
-	| "FAILED";
+	"MEMORY_DOWN" | "CHANGED_SINCE_OPENED" | "LOCKED" | "OUTSIDE_ROOTS" | "NOT_FOUND" | "UNDO_EXPIRED" | "FAILED";
 
 export class ExplorerApiError extends Error {
 	constructor(

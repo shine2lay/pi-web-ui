@@ -4,10 +4,10 @@
  * Top to bottom: title and health line, Find, the recent list or search results (or the opened note
  * or folder), the owner's changes, then the tree of places memory keeps things (beside the work
  * area on wide screens). Every read and change goes through the one `MemoryExplorerApi` seam. It opens
- * with no sign-in; each change asks for the owner's passkey inside the seam (Ops #1080).
+ * and changes with no sign-in and no passkey (Ops #1236).
  */
 
-import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
 	type ConfirmAsk,
 	ChangesYouMade,
@@ -17,13 +17,7 @@ import {
 	type UndoOffer,
 	UndoToast,
 } from "./ChangeParts.js";
-import {
-	errorCode,
-	type MemoryExplorerApi,
-	type MemoryItem,
-	type SearchMode,
-	type SearchScope,
-} from "./explorer-api.js";
+import { type MemoryExplorerApi, type MemoryItem, type SearchMode, type SearchScope } from "./explorer-api.js";
 import { ExplorerTree } from "./ExplorerTree.js";
 import { clock, folderLabel, isShownPlace } from "./explorer-text.js";
 import { FindPanel } from "./FindPanel.js";
@@ -46,8 +40,6 @@ interface Step {
 export interface MemoryExplorerViewProps {
 	readonly api: MemoryExplorerApi;
 	readonly now?: () => number;
-	/** The owner's Passkeys button, at the end of the header. */
-	readonly account?: ReactNode;
 	/**
 	 * A link's note (`?uri=`, v2 §5l.17): opened first, and its place in the tree shown open. Read as the server
 	 * answers for it; a uri it refuses shows the reader's normal error.
@@ -61,7 +53,7 @@ function backLabel(previous: Place | undefined, searching: boolean): string | nu
 	return `Back to ${folderLabel(previous.uri)}`;
 }
 
-export function MemoryExplorerView({ api, now = Date.now, account, linkedUri = null }: MemoryExplorerViewProps) {
+export function MemoryExplorerView({ api, now = Date.now, linkedUri = null }: MemoryExplorerViewProps) {
 	const health = useLoad("health", (signal) => api.health(signal));
 	const roots = useLoad("roots", (signal) => api.roots(signal));
 	const recorded = useLoad("changes", (signal) => api.changes(signal));
@@ -146,17 +138,8 @@ export function MemoryExplorerView({ api, now = Date.now, account, linkedUri = n
 						recent.reload();
 						afterUndo();
 					};
-					api.undo(record.id).then(undone, (error: unknown) => {
-						const deleting = change.what === "Deleted";
-						if (errorCode(error) !== "NOT_CONFIRMED") {
-							setUndoFailed("Couldn't undo: memory didn't answer. The change stays.");
-						} else if (deleting) {
-							// Asking to undo holds a delete; a hold the owner didn't confirm cancels it (R-OWNER-UNDO-1).
-							undone();
-							setUndoFailed("You didn't confirm Undo, but the delete was stopped: the note is kept.");
-						} else {
-							setUndoFailed("You didn't confirm Undo, so your change stays.");
-						}
+					api.undo(record.id).then(undone, () => {
+						setUndoFailed("Couldn't undo: memory didn't answer. The change stays.");
 					});
 				},
 			});
@@ -239,7 +222,6 @@ export function MemoryExplorerView({ api, now = Date.now, account, linkedUri = n
 					</div>
 					<div className="mx-head-side">
 						<HealthLine health={health.load} nowMs={nowMs} onRetry={reloadAll} />
-						{account}
 					</div>
 				</header>
 				<div className="mx-layout">
@@ -259,11 +241,7 @@ export function MemoryExplorerView({ api, now = Date.now, account, linkedUri = n
 						<section className="mx-view" aria-label="What you're looking at" aria-live="polite">
 							{work}
 						</section>
-						{recorded.load.status === "failed" && recorded.load.code === "OWNER_ONLY" ? (
-							<p className="mx-dim">Your earlier changes can't be shown here.</p>
-						) : (
-							<ChangesYouMade changes={mergeChanges(changes, recorded.load.data ?? [])} />
-						)}
+						<ChangesYouMade changes={mergeChanges(changes, recorded.load.data ?? [])} />
 					</div>
 					<ExplorerTree
 						api={api}

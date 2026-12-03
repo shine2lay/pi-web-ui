@@ -36,13 +36,7 @@
 		},
 		"M-110": {
 			"server": [
-				"tests/unit/openviking-explorer-specialists.test.ts > M-110: an edit with its own passkey assertion applies as written; principal from the URI"
-			],
-			"page": []
-		},
-		"M-111": {
-			"server": [
-				"tests/unit/openviking-explorer-specialists.test.ts > M-111: the same edit without an assertion -> 403 OWNER_ONLY, nothing written"
+				"tests/unit/openviking-explorer-specialists.test.ts > M-110: an edit applies as written (no passkey, Ops #1236); principal from the URI"
 			],
 			"page": []
 		},

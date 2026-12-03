@@ -53,7 +53,7 @@ import { chatImageHeaders, parseChatImageAddress, type ChatImage } from "./chat-
 import { isAbsoluteWirePath, wireToAbs } from "./files-service.js";
 import { WS_SERVER_OPTIONS } from "./ws-server-options.js";
 import { httpHostAllowed } from "./host-guard.js";
-import { keepOwnerWriteBody, registerRouteModules } from "./route-modules.js";
+import { registerRouteModules } from "./route-modules.js";
 import { initAttachmentStore, readAttachment } from "./attachment-store.js";
 import { isAudioFile, previewKind } from "./text-sniff.js";
 import { startControlServer } from "./control-socket.js";
@@ -349,7 +349,7 @@ app.use((req, res, next) => {
 	}
 	next();
 });
-app.use(express.json({ limit: "10mb", verify: keepOwnerWriteBody }));
+app.use(express.json({ limit: "10mb" }));
 
 /** 口令比较用常时时间：先哈希到定长再 timingSafeEqual（长度差异被摘要抹平），
  *  消除逐字节短路比较的时序侧信道（审查 #352：纵深防御，远程可利用性低）。 */
@@ -431,8 +431,7 @@ startCgroupSplit();
 const SERVICE_INFO = toServiceInfo(ORIGIN);
 /** PI_WEB_TABS: the tabs this instance offers. null = all of them, as before. */
 const TABS = parseTabs();
-const routeServer = { dataDir: DATA_DIR, plugins: () => pluginMgr };
-const routeModules = registerRouteModules(app, (clientId) => service.get(clientId)?.cwd, routeServer);
+const routeModules = registerRouteModules(app, (clientId) => service.get(clientId)?.cwd, true);
 
 app.get("/api/health", (_req, res) => {
 	// 审查 #352：该端点对未鉴权开放（监控探针需要），故只保留版本/引擎与 SDK

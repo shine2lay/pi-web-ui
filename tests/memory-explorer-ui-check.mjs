@@ -29,8 +29,6 @@ const STATES = process.argv[3]?.split(",") ?? [
 	"reader",
 	"confirm",
 	"page",
-	"passkeys",
-	"add-passkey",
 	"specialists",
 ];
 

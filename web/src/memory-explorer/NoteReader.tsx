@@ -51,14 +51,10 @@ function saveFailedText(code: ExplorerErrorCode): string {
 	if (code === "CHANGED_SINCE_OPENED") {
 		return "Couldn't save: this note changed since you opened it. Your text is still here; copy it, then open the note again.";
 	}
-	if (code === "NOT_CONFIRMED") return "Not saved: you didn't confirm with your passkey. Your text is still here.";
-	if (code === "OWNER_ONLY") return "Not saved: your passkey wasn't accepted. Your text is still here.";
 	return "Couldn't save: memory didn't answer. Your text is still here.";
 }
 
 function deleteFailedText(code: ExplorerErrorCode): string {
-	if (code === "NOT_CONFIRMED") return "Not deleted: you didn't confirm with your passkey. The note is still there.";
-	if (code === "OWNER_ONLY") return "Not deleted: your passkey wasn't accepted. The note is still there.";
 	return "Couldn't delete: memory didn't answer. The note is still there.";
 }
 

@@ -3,27 +3,22 @@
  * R-V2-SPMEM-20): cases M-106..M-113 of the pinned specialist-memory cases, through the real explorer routes over the
  * daemon fake. Case -> test map: explorer-specialists-cases.md. Store listings and configs are the cases' fixtures.
  */
-import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { explorerKindOf, explorerKindSegmentOf, explorerPrincipalOf } from "../../server/openviking/explorer-rules.js";
-import type { OwnerWriteOp } from "../../server/openviking/owner-session-types.js";
 import { OPENVIKING_EXPLORER_ROOTS } from "../../server/openviking/memory-tree.js";
 import { explorerUri, memoryCase, resolved } from "../lib/department-specialists-memory-cases.js";
 import { NOW } from "./openviking-daemon-fake.js";
 import { specialistsFromNode } from "../../web/src/memory-explorer/explorer-http.js";
 import { EXPLORER_ROOT_WALK } from "../../server/openviking/explorer-types.js";
 import { type ExplorerHarness, explorerHarness, q } from "./openviking-explorer-harness.js";
-import { FakePasskey } from "./openviking-owner-fakes.js";
-import { expectOwnerOnly, type OwnerHarness, ownerHarness, PI_RP } from "./openviking-owner-harness.js";
 
 const ARCH = "viking://user/architecture/memories";
 const archRoot = OPENVIKING_EXPLORER_ROOTS.find((r) => r.uri === ARCH);
 if (!archRoot) throw new Error("architecture root missing");
 const ARCH_ROOT = archRoot;
-const sha256 = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
 
 // The label reads through the pi-identity the host installs (§5l clarification): install this machine's checkout in
 // an agent folder of this file's own, so labels come from pi-identity's real reader.
@@ -321,30 +316,23 @@ describe("reads: principal and kind from the URI (§5l.15-5l.16)", () => {
 	});
 });
 
-describe("writes: the same owner gates, no principal stamp, no hygiene (§5l.16)", () => {
+describe("writes: no principal stamp, no hygiene (§5l.16)", () => {
 	const OPENED_MS = NOW - 300_000;
 	const OPENED = new Date(OPENED_MS).toISOString();
-	const harnesses: OwnerHarness[] = [];
+	const harnesses: ExplorerHarness[] = [];
 	afterEach(async () => {
 		await Promise.all(harnesses.splice(0).map((x) => x.close()));
 	});
-	async function enrolled(uri: string) {
-		const x = await ownerHarness();
-		harnesses.push(x);
-		x.fake.store.put(uri, "before\n", OPENED_MS);
-		const passkey = new FakePasskey(PI_RP.rpID);
-		await x.owned(passkey);
-		const raw = JSON.stringify({ uri, content: "after\n", opened_mod_time: OPENED });
-		const op: OwnerWriteOp = { method: "PUT", uri, opened_mod_time: OPENED, body_sha256: sha256(raw) };
-		return { x, passkey, raw, op };
-	}
 
-	it("M-110: an edit with its own passkey assertion applies as written; principal from the URI", async () => {
+	// M-111 (a write without a passkey assertion is refused) is retired: the owner lock is gone (Ops #1236).
+	it("M-110: an edit applies as written (no passkey, Ops #1236); principal from the URI", async () => {
 		const c = memoryCase("M-110");
 		const uri = resolved(c.input.uri as string);
-		const { x, passkey, raw, op } = await enrolled(uri);
+		const x = await explorerHarness();
+		harnesses.push(x);
+		x.fake.store.put(uri, "before\n", OPENED_MS);
 		const before = x.fake.calls.length;
-		const r = await x.write("PUT", "/api/openviking/note", { assertion: await x.assertion(passkey, op), rawBody: raw });
+		const r = await x.call("PUT", "/api/openviking/note", { uri, content: "after\n", opened_mod_time: OPENED });
 		expect(r.status).toBe(200);
 		// stamps_principal false: the store holds exactly the owner's text.
 		expect(x.fake.store.nodes.get(uri)?.content).toBe("after\n");
@@ -361,14 +349,5 @@ describe("writes: the same owner gates, no principal stamp, no hygiene (§5l.16)
 		expect((read.body as { principal: string }).principal).toBe(c.expect.principal);
 		expect(explorerKindSegmentOf(uri, ARCH_ROOT)).toBe(c.expect.kind_segment);
 		expect(c.expect).toMatchObject({ stamps_principal: false, hygiene_triggered: false });
-	});
-
-	it("M-111: the same edit without an assertion -> 403 OWNER_ONLY, nothing written", async () => {
-		const c = memoryCase("M-111");
-		const uri = resolved(c.input.uri as string);
-		const { x, raw } = await enrolled(uri);
-		expectOwnerOnly(await x.write("PUT", "/api/openviking/note", { rawBody: raw }));
-		expect(x.fake.store.nodes.get(uri)?.content).toBe("before\n");
-		expect(c.expect.code).toBe("OWNER_ONLY");
 	});
 });

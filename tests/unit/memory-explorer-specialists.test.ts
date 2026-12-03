@@ -21,7 +21,6 @@ import type {
 	OpenVikingTreeRootsResponse,
 } from "../../server/openviking/explorer-types.js";
 import { MemoryExplorerPage } from "../../web/src/components/MemoryExplorerPage.js";
-import type { OwnerWebAuthn } from "../../web/src/memory-explorer/owner-session.js";
 import { byRole, click, flush, oneByRole, text, typeInto, visibleWords } from "./memory-explorer/explorer-dom.js";
 
 const AT = "2026-11-14T01:21:00.000Z";
@@ -184,10 +183,7 @@ function fakeServer(options: { node?: OpenVikingSpecialistsNode | null } = {}) {
 					health_state: "healthy",
 					stale_badge: null,
 					events: [],
-					owner_events: "included",
 				});
-			case "GET /owner/passkeys":
-				return answer(200, { rp_id: "pi.test", passkeys: [] });
 			case "GET /tree":
 				return uri in trees ? answer(200, trees[uri]) : missing();
 			case "GET /note": {
@@ -229,11 +225,6 @@ function fakeServer(options: { node?: OpenVikingSpecialistsNode | null } = {}) {
 	return { fetch, sent, askedUris, served: new Set([...Object.keys(trees), ...Object.keys(notes)]) };
 }
 
-const webauthn: OwnerWebAuthn = {
-	register: vi.fn(async () => ({ id: "n" })),
-	authenticate: vi.fn(async () => ({ id: "c" })),
-};
-
 let mounted: { container: HTMLElement; root: Root } | null = null;
 afterEach(() => {
 	if (mounted) {
@@ -250,7 +241,7 @@ async function mountPage(server: ReturnType<typeof fakeServer>): Promise<HTMLEle
 	document.body.appendChild(container);
 	const r = createRoot(container);
 	mounted = { container, root: r };
-	await act(async () => r.render(createElement(MemoryExplorerPage, { active: true, fetch: server.fetch, webauthn })));
+	await act(async () => r.render(createElement(MemoryExplorerPage, { active: true, fetch: server.fetch })));
 	await flush();
 	return container;
 }

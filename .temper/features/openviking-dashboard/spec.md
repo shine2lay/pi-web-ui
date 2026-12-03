@@ -13,11 +13,11 @@ Parts (architecture #531, text moved byte-identically): [spec-states.md](spec-st
 ### 2. Cross-Role Isolation (`R-NAMESPACE-1`, `R-ISOLATION-1`)
 - Role memories (`viking://agent/memories/...`) are isolated per role (`X-OpenViking-Agent: <role>`).
 - **Allowed across roles:** Counts, sizes, `modTime`, latencies, sync states (`/api/v1/fs/ls`, `metrics.jsonl`).
-- **Forbidden across roles:** Never expose another role's `viking://agent/memories/...` content. `/api/openviking/audit` redacts `summary_1line` and `l0_abstract` on `agent` rows to `"[Isolated per-role memory — metadata only (R-ISOLATION-1)]"`. The owner-only explorer routes read every root ([spec-explorer.md](spec-explorer.md)); role chats stay isolated.
+- **Forbidden across roles:** Never expose another role's `viking://agent/memories/...` content. `/api/openviking/audit` redacts `summary_1line` and `l0_abstract` on `agent` rows to `"[Isolated per-role memory — metadata only (R-ISOLATION-1)]"`. The tailnet Explorer routes read every root ([spec-explorer.md](spec-explorer.md)); role chats stay isolated.
 
 ### 3. Endpoints
 - **`GET /api/openviking/overview` (`200`):** `{ screen_state: "live"|"stale"|"empty"|"error", health_state, observer: { checked_at, last_commit_at, last_reachable_at } }` (§4); the explorer's health line reads it.
-- **`GET /api/openviking/audit?limit=50` (`200`, `15m`):** `{ panel_updated_at, health_state, stale_badge: "> 15m"|"pending sync"|null, owner_events: "included"|"withheld", events }`; owner events need the owner check (`R-AUDIT-OWNER-1`, [spec-explorer-writes.md](spec-explorer-writes.md)) (`action`: `"commit"|"role_memory_write"|"promote_shared"|"reject_noise"|"sidecar_timeout"|"owner_edit"|"owner_delete"` (G7), `guard_verdict`: `"allowed"|"rejected"|"degraded_skip"`).
+- **`GET /api/openviking/audit?limit=50` (`200`, `15m`):** `{ panel_updated_at, health_state, stale_badge: "> 15m"|"pending sync"|null, events }`; includes manual Explorer writes (see [write and audit rules](spec-explorer-writes.md)) (`action`: `"commit"|"role_memory_write"|"promote_shared"|"reject_noise"|"sidecar_timeout"|"owner_edit"|"owner_delete"` (G7), `guard_verdict`: `"allowed"|"rejected"|"degraded_skip"`).
 
 ### 4. Operational States (Never Conflated)
 In [spec-states.md](spec-states.md).

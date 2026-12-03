@@ -26,7 +26,7 @@ Live sizes: 17 roots = 6,146 nodes, 5,781 files, walked without abstracts in 199
 - **D1:** `content/abstract` and `content/overview` on a file answer its folder's text (`design_revisions.md`: overview identical to its folder's, 9,230 chars). A note's own one-line summary exists only in `find` hits. Contract: `text_of`.
 - **D2:** `fs/stat` `modTime` is whole seconds; two writes in one second compare equal, and stat -> write is not atomic against other writers. Closing option, a two-way door for Backend: `content/batch-write` `expected_sha256` (`content.py:73`); the route body stays `opened_mod_time`.
 - **D3:** `find` answers an absent target `200` empty, so it cannot name a root that failed.
-- **D4:** the daemon does not isolate roles on `fs/tree` (role trees answer under shared headers); OI-1's check is the only gate on these routes.
+- **D4:** the daemon does not isolate roles on `fs/tree` (role trees answer under shared headers); the Explorer is served to tailnet users; see [access rules](spec-explorer-owner.md).
 - **D5:** a hard kill inside a delete's window leaves no `owner_delete` line (nothing was deleted).
 - **D6:** hand-off figures 5,530 files / ~5,900 nodes; live 5,781 / 6,146. `grep` `pattern` is a regex, not words: the route escapes it.
 

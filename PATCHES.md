@@ -9026,7 +9026,12 @@ no decision record was written for it.
 - Checks: `tests/unit/proof-check-qa-messages.test.ts` (17 cases on a stand-in `proof-check` on a temp PATH + 4 on the real tool with QA's fixtures: M12's two sign-offs refused, a task-close `PASS: ...` line without a proof refused, a clean pass stamped, a FAIL report sent unchanged). Red before the module existed; bite: removing the `message_role` call fails 10, removing the `telegram_send` call fails 3. Proof `~/ops-checks/proof-check/wiring-messages-proof.md`.
 - Sync cost: two new files, one block in `server/role-message-tool.ts`, gate set-up in `server/agent-service.ts`. Undo: revert the commit and this entry, then `pi-web-deploy` (or `pi-web-deploy rollback` right after the install).
 
-## memory-open-reads: the Memory page opens with no passkey sign-in; each change still asks for the passkey
+## memory-no-owner-lock: Memory reads and writes no longer need a passkey
+
+- `local`, never upstream (Ops #1236; Shine 2026-12-02). Removes the Explorer owner gate, WebAuthn routes, enrollment and UI. Keeps tailnet access, Host and write-Origin checks, note validation, the 10-second undo window, and the write audit. Audit records the Explorer as the source, not which person made the change.
+- No migration or deletion: the old `~/.pi-web-ui/owner-passkeys.json` is unused. See `tests/unit/openviking-explorer-open.test.ts` and `tests/unit/memory-explorer-open.test.ts`. Undo: revert this change and redeploy.
+
+## memory-open-reads: the Memory page opens with no passkey sign-in (historical; superseded by Ops #1236)
 
 - `local`, never upstream (Ops #1080; owner Shine 2026-11-22, `dr-c54a3286d823`: "if they can reach pi they can ask for all of it anyways, no reason to guard it", scope "Remove sign-in only, keep for edits"; hypothesis `docs/hypotheses/2026-11-22-ops-1080-memory-remove-read-signin.md`; contract `.temper/features/openviking-dashboard/spec-explorer-owner.md` R-OWNER-READ-2, R-OWNER-WRITE-1/2).
 - Server (`server/openviking/owner-check.ts`, `owner-routes.ts`, `owner-ceremony-store.ts`, `owner-session-types.ts`, `owner-refusal.ts`, `owner-gate.ts`): gate access `read` answers yes (Host/Origin still checked by `ownerAddressAllowed`; `ownerCheckMissing` still refuses all). Deleted, no shims: `OwnerSessionStore`, the `pi_owner_session` cookie, `session/options`, `session/verify`, `session/logout`. `write/options` needs `X-Owner-Write: 1`, an exact Origin, a valid op and a passkey of that host; its challenge is bound to op + host. New `GET owner/passkeys`: this host's passkeys as `{ id, rp_id, created_at }`, never a public key.

@@ -2,7 +2,7 @@
 
 ## Direction and sources
 
-The live Memory tab is an owner-only explorer: find, browse, read, fix or remove memory.
+The live Memory tab is a tailnet-only explorer: find, browse, read, fix or remove memory.
 It is not an activity dashboard. Product intent: [brief-v3.md](brief-v3.md).
 Use the existing [app direction](../../design/DESIGN.md) and [tokens](../../design/tokens.json).
 API and security contracts remain Architecture-owned in `spec-explorer*.md`.
@@ -15,8 +15,7 @@ This document describes the delivered explorer; do not rebuild the superseded da
 ## First view and progressive disclosure
 
 - Header: Memory title, compact health line (up/down/checking, last save, note count, check time).
-  Memory opens with no sign-in (owner Shine 2026-11-22, `dr-c54a3286d823`); the header keeps one
-  Passkeys button (list, add with the Telegram code, remove). No Sign in or Sign out.
+  Memory opens with no sign-in and has no Passkeys button (Ops #1236).
 - Find comes first: one question box, Search, “By meaning” / “Exact words”, scope selector and
   example questions. Scopes cover everything, shared notes, project documents and departments.
 - Work area starts with “Changed most recently” (12 notes). Search replaces it with results:
@@ -34,9 +33,8 @@ Edit keeps full text in a textarea. Save requires confirmation with old/new leng
 when chats receive the new text. Delete confirms the named note and location and explains the
 consequence. Both offer 10-second Undo and record the change. Folders are not deletable here.
 Setup files (`identity.md`, `soul.md`) are locked: no text disclosure or mutation controls.
-Changes are owner-only, enforced by the server, not merely hidden buttons: each Save, Delete and
-Undo asks for the passkey; on an address with no passkey it opens Add a passkey, then finishes the
-change. Use the owner contract for exact ceremony details.
+Save, Delete and Undo need no passkey. Changed (Ops #1236): removed the passkey button and prompts.
+Frozen: the header's health line, note actions, in-page confirmations, and undo toast.
 
 ## Screen states
 
@@ -51,7 +49,6 @@ change. Use the owner contract for exact ceremony details.
 | Save error | Keep the draft text, explain failure and offer Try again. |
 | Confirm / pending | Named edit/delete confirmation, immediate busy feedback; prevent duplicate changes. |
 | Done / undone | Saved/deleted toast and change record; Undo updates the list; failed Undo explains recovery. |
-| Owner confirm | A change asks for the passkey; no passkey on this address opens Add a passkey, then the change goes on. |
 
 ## Responsive layout and accessibility
 

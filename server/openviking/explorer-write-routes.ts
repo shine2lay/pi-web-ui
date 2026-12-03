@@ -3,13 +3,14 @@
  * - PUT    /api/openviking/note    `{ uri, content, opened_mod_time }`  edit, applied now, undo for 10 s
  * - DELETE /api/openviking/note?uri=                                  delete, held 10 s (`202`)
  * - POST   /api/openviking/undo    `{ operation_id }`
- * Each asks the one owner gate first with the exact op it will execute (R-OWNER-WRITE-1/2: the session plus its own
- * passkey assertion bound to that op, owner-check.ts), then the uri rule, the setup-file lock (G8) and the body, then `/health`; the
+ * Each runs the address check first (explorer-address.ts: a browser's write comes from the page; no passkey, Ops
+ * #1236), then the uri rule, the setup-file lock (G8) and the body, then `/health`; the
  * operations (explorer-operations.ts) do the rest. These are pi-web-ui's only writes to the store (R-EXPLORER-WRITE-1):
  * `content/write` and `DELETE /api/v1/fs`, through `writeResult`. GET /note is the read routes'.
  */
 import type { Express, Request, Response } from "express";
 import { appendChangelogLine } from "./changelog-append.js";
+import { assertExplorerWrite } from "./explorer-address.js";
 import type { OpenVikingDaemonClient } from "./client.js";
 import type { OpenVikingDaemonHttp } from "./daemon-http.js";
 import { assertMemoryReachable, statUri, toExplorerError } from "./explorer-daemon.js";
@@ -22,8 +23,6 @@ import {
 	type OpenVikingNoteEditRequest,
 	type OpenVikingUndoRequest,
 } from "./explorer-types.js";
-import { assertOwnerWrite, type OpenVikingOwnerGate } from "./owner-gate.js";
-import { receivedNoteOp, receivedUndoOp } from "./owner-write-op.js";
 import {
 	acceptedResult,
 	methodNotAllowedResult,
@@ -71,9 +70,9 @@ export function daemonNoteStore(http: OpenVikingDaemonHttp): ExplorerNoteStore {
 	};
 }
 
-/** A uri the request may change: the gate passed this write, inside the roots, not a locked setup file. */
-async function writableUri(gate: OpenVikingOwnerGate, req: Request, raw: unknown): Promise<OpenVikingExplorerUri> {
-	await assertOwnerWrite(gate, req, receivedNoteOp(req));
+/** A uri the request may change: its address passed, inside the roots, not a locked setup file. */
+function writableUri(req: Request, raw: unknown): OpenVikingExplorerUri {
+	assertExplorerWrite(req);
 	const target = parseExplorerUri(raw);
 	if (isSetupFile(target.uri)) {
 		throw explorerRefusal("SETUP_FILE_LOCKED", "Identity and soul files are not changed here.", { uri: target.uri });
@@ -102,14 +101,12 @@ export function registerExplorerWriteRoutes(
 	explorer: OpenVikingExplorerOptions,
 ): ExplorerOperations {
 	const { http } = client;
-	const gate = explorer.ownerGate;
 	const operations = new ExplorerOperations({
 		store: daemonNoteStore(http),
 		append: (line) => appendChangelogLine(client.statePaths.changelogJsonlPath, line),
 		clock: explorer.clock,
 	});
 	explorer.onShutdown(() => operations.shutdown());
-	explorer.onUndoAsk((operationId, untilMs) => void operations.askUndo(operationId, untilMs));
 
 	const answer =
 		(handler: (req: Request) => Promise<OpenVikingRouteResult<unknown>>) => async (req: Request, res: Response) => {
@@ -124,7 +121,7 @@ export function registerExplorerWriteRoutes(
 		"/api/openviking/note",
 		answer(async (req) => {
 			const body = bodyOf<OpenVikingNoteEditRequest>(req);
-			const target = await writableUri(gate, req, body.uri);
+			const target = writableUri(req, body.uri);
 			const { content, openedModTime } = editFields(body);
 			await assertMemoryReachable(http);
 			return okResult(await operations.edit(target, content, openedModTime));
@@ -134,7 +131,7 @@ export function registerExplorerWriteRoutes(
 	app.delete(
 		"/api/openviking/note",
 		answer(async (req) => {
-			const target = await writableUri(gate, req, req.query.uri);
+			const target = writableUri(req, req.query.uri);
 			await assertMemoryReachable(http);
 			return acceptedResult(await operations.requestDelete(target));
 		}),
@@ -146,7 +143,7 @@ export function registerExplorerWriteRoutes(
 			if (req.method.toUpperCase() !== "POST") {
 				return methodNotAllowedResult(req.method, "/api/openviking/undo", ["POST"]);
 			}
-			await assertOwnerWrite(gate, req, receivedUndoOp(req));
+			assertExplorerWrite(req);
 			return okResult(await operations.undo(bodyOf<OpenVikingUndoRequest>(req).operation_id));
 		}),
 	);

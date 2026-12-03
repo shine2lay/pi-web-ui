@@ -1,14 +1,11 @@
 /**
  * Memory explorer (design #316): the HTTP seam against the explorer routes (spec-explorer*.md,
- * architecture #541). Each write is confirmed by the owner's passkey for that exact operation
- * (R-OWNER-WRITE-2): the body the op names is the body sent, and nothing is sent without a confirm.
+ * architecture #541). Reads and writes need no sign-in and no passkey (Ops #1236).
  */
 
 import { describe, expect, it, vi } from "vitest";
 import type { OpenVikingTreeRootsResponse } from "../../server/openviking/explorer-types.js";
-import type { OwnerWriteOp } from "../../server/openviking/owner-session-types.js";
-import { ExplorerApiError } from "../../web/src/memory-explorer/explorer-api.js";
-import { createHttpExplorerApi, sha256Hex } from "../../web/src/memory-explorer/explorer-http.js";
+import { createHttpExplorerApi } from "../../web/src/memory-explorer/explorer-http.js";
 
 const SHARED = "viking://user/default/memories";
 const NOTE = `${SHARED}/preferences/ui_ux_design.md`;
@@ -64,10 +61,10 @@ describe("reads", () => {
 		expect(sent.filter((s) => s.url.includes("/tree/roots"))).toHaveLength(1);
 	});
 
-	it("turns a refused read into OWNER_ONLY once, never asking again (no sign-in: Ops #1080)", async () => {
-		const { fetch, sent } = server({ "GET /tree/roots": { status: 403, body: { error: { code: "OWNER_ONLY" } } } });
+	it("turns a refused read (another site's Origin) into FAILED once, never asking again", async () => {
+		const { fetch, sent } = server({ "GET /tree/roots": { status: 403, body: { error: { code: "ORIGIN_REFUSED" } } } });
 		const api = createHttpExplorerApi({ fetch });
-		await expect(api.roots()).rejects.toMatchObject({ code: "OWNER_ONLY" });
+		await expect(api.roots()).rejects.toMatchObject({ code: "FAILED" });
 		expect(sent).toHaveLength(1);
 	});
 
@@ -96,7 +93,7 @@ describe("reads", () => {
 	});
 });
 
-describe("writes are confirmed by the owner's passkey, one operation at a time", () => {
+describe("writes go straight to the server, no passkey (Ops #1236)", () => {
 	const edited = {
 		operation_id: "op-1",
 		uri: NOTE,
@@ -105,74 +102,38 @@ describe("writes are confirmed by the owner's passkey, one operation at a time",
 		undo_until: "2026-11-14T01:26:10.000Z",
 	};
 
-	it("refuses every write before sending anything when no owner sign-in is wired", async () => {
+	it("an edit sends its body once, with no owner headers", async () => {
 		const { fetch, sent } = server({ "PUT /note": { body: edited } });
 		const api = createHttpExplorerApi({ fetch });
-		await expect(api.save(NOTE, "new text", OPENED)).rejects.toBeInstanceOf(ExplorerApiError);
-		await expect(api.remove(NOTE)).rejects.toMatchObject({ code: "OWNER_ONLY" });
-		expect(sent).toHaveLength(0);
-	});
-
-	it("binds an edit's confirm to the exact body it sends", async () => {
-		const { fetch, sent } = server({ "PUT /note": { body: edited } });
-		const ops: OwnerWriteOp[] = [];
-		const api = createHttpExplorerApi({
-			fetch,
-			ownerAssertion: async (op) => {
-				ops.push(op);
-				return "assertion-1";
-			},
-		});
 		const record = await api.save(NOTE, "new text", OPENED);
 		expect(record).toMatchObject({ id: "op-1", action: "edit", undoUntil: edited.undo_until });
+		expect(sent).toHaveLength(1);
 		const put = sent[0];
 		expect(put.init.method).toBe("PUT");
-		expect(header(put.init, "X-Owner-Write")).toBe("1");
-		expect(header(put.init, "X-Owner-Assertion")).toBe("assertion-1");
-		expect(ops[0]).toEqual({
-			method: "PUT",
-			uri: NOTE,
-			opened_mod_time: OPENED,
-			body_sha256: await sha256Hex(put.init.body as string),
-		});
+		expect(header(put.init, "X-Owner-Write")).toBeNull();
+		expect(header(put.init, "X-Owner-Assertion")).toBeNull();
 		expect(JSON.parse(put.init.body as string)).toEqual({ uri: NOTE, content: "new text", opened_mod_time: OPENED });
 	});
 
-	it("confirms a delete and an undo with their own operations", async () => {
+	it("a delete and its undo each send one request", async () => {
 		const { fetch, sent } = server({
 			"DELETE /note": {
 				body: { operation_id: "op-2", uri: NOTE, state: "pending", applies_at: "2026-11-14T01:26:10Z" },
 			},
 			"POST /undo": { body: { operation_id: "op-2", state: "cancelled" } },
 		});
-		const ops: OwnerWriteOp[] = [];
-		const api = createHttpExplorerApi({ fetch, ownerAssertion: async (op) => (ops.push(op), "a") });
+		const api = createHttpExplorerApi({ fetch });
 		const record = await api.remove(NOTE);
 		await api.undo(record.id);
-		expect(ops).toEqual([
-			{ method: "DELETE", uri: NOTE, body_sha256: await sha256Hex("") },
-			{ method: "POST", operation_id: "op-2" },
-		]);
+		expect(sent.map((s) => s.init.method)).toEqual(["DELETE", "POST"]);
 		expect(sent[0].url).toContain(`uri=${encodeURIComponent(NOTE)}`);
 		expect(sent[0].init.body).toBeUndefined();
 		expect(JSON.parse(sent[1].init.body as string)).toEqual({ operation_id: "op-2" });
 	});
 
-	it("sends nothing when the owner cancels the passkey prompt", async () => {
-		const { fetch, sent } = server({ "PUT /note": { body: edited } });
-		const api = createHttpExplorerApi({
-			fetch,
-			ownerAssertion: async () => {
-				throw new ExplorerApiError("OWNER_ONLY", "cancelled");
-			},
-		});
-		await expect(api.save(NOTE, "x", OPENED)).rejects.toMatchObject({ code: "OWNER_ONLY" });
-		expect(sent).toHaveLength(0);
-	});
-
 	it("maps a note saved by someone else since it was opened", async () => {
 		const { fetch } = server({ "PUT /note": { status: 409, body: { error: { code: "NOTE_CHANGED" } } } });
-		const api = createHttpExplorerApi({ fetch, ownerAssertion: async () => "a" });
+		const api = createHttpExplorerApi({ fetch });
 		await expect(api.save(NOTE, "x", OPENED)).rejects.toMatchObject({ code: "CHANGED_SINCE_OPENED" });
 	});
 });
