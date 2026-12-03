@@ -38,7 +38,7 @@ export async function recoverHelperInput(
 			return false;
 		const prompt = helperPrompt(payload);
 		if (entries.map(userTextOf).find((text) => text !== undefined) !== prompt) return false;
-		return runtime.coordinate(claim.key, async (context) => {
+		return await runtime.coordinate(claim.key, async (context) => {
 			context.current(claim);
 			return runtime.ports.messages.recoverHelperDelivery({
 				kind: "helper-accepted",

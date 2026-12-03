@@ -458,7 +458,7 @@ import { admitRoleMailAtResume, noteAtRoleMailBoundary } from "./role-mail-bound
 import { InboxHomeHost, configureInboxHome, initializeInboxHome, installHomeInboxBoundary } from "./inbox-home-host.js";
 import { roleMessageDeliveryHow } from "./role-message-delivery-how.js";
 import { installedInboxHelpers, verifiedInboxHelperIdentity } from "./inbox-helper-queue-facade.js";
-import { makeInboxReleaseTool } from "./inbox-helper-release-tool.js";
+import { chatBranchIdentity } from "./chat-branch-identity.js";
 import { roleMessageText } from "./role-messages.js";
 import {
 	installPromptStartGuard,
@@ -2188,19 +2188,7 @@ function previewToolResult(result: unknown): string {
  *  send ids (role-replies.ts forOwner). */
 const ROLE_LAZY_BUSY_REASON = BUSY_PROMPT_REASON;
 const ROLE_LAZY_CHANGED_REASON = STALE_PROMPT_REASON;
-type RoleDeliveryText = string | { compose: () => string | undefined; current: () => boolean };
-
-interface RoleDeliveryHow {
-	/** CI reports need their own turn; do not merge their cause into a running owner's turn. */
-	requireIdle?: boolean;
-	requester?: UiTaskRequesterInput;
-	cause?: RoleTurnCause;
-	sendId?: string;
-	forOwner?: RoleOwnerAnswer;
-	ownerChannel?: OwnerChannel;
-	sentBy?: SentBy; // nonblocking-ask (Ops #1088): a question's wake is its answerer's message, and ok carries
-	awaitTranscript?: boolean; // `admitted` (in the transcript)
-}
+import type { RoleDeliveryText, RoleDeliveryHow } from "./role-delivery-types.js";
 
 /** optimistic-send: how far one prompt() got, for its final answer (see ClientSession.prompt). */
 interface PromptFlow {
@@ -6264,7 +6252,6 @@ export class ClientSession {
 					// role-messages: message another role's chat. Registered everywhere; pi-identity offers it only
 					// in chats with a role, and it refuses chats without one and helper chats (subagents).
 					makeMessageRoleTool(this.roleMessageHost(ownerId)),
-					makeInboxReleaseTool(),
 					makeRuntimeConsultTool({
 						session: () => bridgeAnchor.session!,
 						services,
@@ -9159,49 +9146,8 @@ export class ClientSession {
 		return ClientSession.identityOfConv(conv);
 	}
 
+	private static identityOfConv = chatBranchIdentity;
 	/** identities: identityOf for any loaded chat (board: the role chats mid-turn). */
-	private static identityOfConv(conv: Conversation): UiChatIdentity | undefined {
-		const { identities } = identityRegistry();
-		if (identities.length === 0) return undefined;
-		try {
-			const manager = conv.session.sessionManager;
-			const helper = verifiedInboxHelperIdentity(manager.getSessionId(), manager.getBranch());
-			if (helper) return uiChatIdentity(helper.role, identities);
-		} catch {
-			return undefined;
-		} // Stale helper authority never falls back to cached/plain role.
-		let onBranch = conv.identityCache?.onBranch;
-		let file: string | undefined;
-		try {
-			const sm = conv.session.sessionManager;
-			file = sm.getSessionFile() ?? undefined;
-			const sessionId = sm.getSessionId();
-			const leafId = sm.getLeafId();
-			const c = conv.identityCache;
-			if (!c || c.sessionId !== sessionId || c.leafId !== leafId) {
-				onBranch = undefined;
-				let id = leafId;
-				while (id) {
-					if (c && c.sessionId === sessionId && id === c.leafId) {
-						onBranch = c.onBranch;
-						break;
-					}
-					const entry = sm.getEntry(id);
-					if (!entry) break;
-					const found = identityIdOfEntry(entry as IdentityEntryLike);
-					if (found !== undefined) {
-						onBranch = found;
-						break;
-					}
-					id = entry.parentId;
-				}
-				conv.identityCache = { sessionId, leafId, onBranch };
-			}
-		} catch {
-			// the session is being replaced: keep what was known
-		}
-		return uiChatIdentity(liveChatIdentityId(onBranch, file, identities), identities);
-	}
 
 	/** identities: the open chat's identity for the snapshot (the header tag, a blank chat's picker). null =
 	 *  none yet; undefined = this chat can't have one: a subagent, no identities, or pi-identity isn't loaded

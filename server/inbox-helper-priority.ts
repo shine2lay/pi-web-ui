@@ -9,6 +9,7 @@ import { currentHelperHomeHandoff, selectHelperHomeHandoff } from "./inbox-helpe
 import type { RoleMessageHost } from "./role-messages.js";
 import { samePath } from "./identities.js";
 import { recoverHelperInput } from "./inbox-helper-startup.js";
+import { makeInboxReleaseTool } from "./inbox-helper-release-tool.js";
 import { helperHomeQueueTransport, type HelperHomeQueueHost } from "./inbox-helper-home-queue.js";
 
 export interface PriorityHelperPorts {
@@ -77,6 +78,7 @@ export async function composePriorityHelpers(ports: PriorityHelperPorts) {
 	};
 	return {
 		host,
+		makeReleaseTool: makeInboxReleaseTool,
 		queueFacade: { ...queueMethods, validateRawToolInvocation },
 		helperDelivery: controller.forDelivery,
 		helperHandoff: {

@@ -1,6 +1,23 @@
 import { INBOX_HELPER_HOST_KEY, type InboxHelperHost } from "./inbox-helper-host.js";
 import { readInboxHelperBranch } from "./inbox-helper-branch.js";
 
+interface LeadThinkingMethods {
+	leadThinking?(sessionId: string): { level?: string; source: string; reason?: string };
+	applyLeadThinking?(sessionId: string, level: string): { level?: string; source: string; reason?: string };
+}
+export type QueueExtensionMethods = Partial<InboxHelperQueueMethods> & LeadThinkingMethods;
+
+export function queueExtensionFacade(
+	impl: QueueExtensionMethods & { validateRawToolInvocation?: unknown },
+): QueueExtensionMethods {
+	return {
+		...inboxHelperQueueFacade(impl),
+		...(impl.leadThinking && impl.applyLeadThinking
+			? { leadThinking: impl.leadThinking, applyLeadThinking: impl.applyLeadThinking }
+			: {}),
+	};
+}
+
 export type InboxHelperQueueMethods = Pick<
 	InboxHelperHost,
 	| "inboxHelperBinding"

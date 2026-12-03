@@ -221,6 +221,16 @@ describe("a chat's label", () => {
 					getSessionId: () => "s1",
 					getLeafId: () => leaf,
 					getEntry: (id: string) => byId.get(id),
+					getBranch: () => {
+						const branch: E[] = [];
+						for (let id = leaf; id;) {
+							const row = byId.get(id);
+							if (!row) throw new Error("Incomplete fixture branch");
+							branch.unshift(row);
+							id = row.parentId;
+						}
+						return branch;
+					},
 				},
 			},
 		};
@@ -245,6 +255,7 @@ describe("a chat's label", () => {
 					getSessionId: () => "s2",
 					getLeafId: () => "1",
 					getEntry: (id: string) => (id === "1" ? { id: "1", parentId: null, type: "message" } : undefined),
+					getBranch: () => [{ id: "1", parentId: null, type: "message" }],
 				},
 			},
 		};

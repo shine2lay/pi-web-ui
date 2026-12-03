@@ -64,14 +64,11 @@ import type {
 import type { QuestionCardResult } from "./queue-question-card.js";
 import type { OwnerRelayCapability, OwnerRelayRequest, OwnerRelayResult } from "./queue-owner-relay.js";
 
-import { inboxHelperQueueFacade, type InboxHelperQueueMethods } from "./inbox-helper-queue-facade.js";
+import { queueExtensionFacade, type QueueExtensionMethods } from "./inbox-helper-queue-facade.js";
 
 export const QUEUE_HOST_KEY = Symbol.for("pi-web-ui.queue-host");
 
-export interface QueueHostImpl extends Partial<InboxHelperQueueMethods> {
-	/** Canonical lead-only policy; the host owns provenance and non-transcript runtime application. */
-	leadThinking?(sessionId: string): { level?: string; source: string; reason?: string };
-	applyLeadThinking?(sessionId: string, level: string): { level?: string; source: string; reason?: string };
+export interface QueueHostImpl extends QueueExtensionMethods {
 	/** Trusted live SDK invocation only; absent snapshots fail closed for specialist tools. */
 	validateRawToolInvocation?(
 		sessionId: string,
@@ -463,10 +460,7 @@ export function installQueueHost(impl: QueueHostImpl): () => void {
 		v: 1 as const,
 		profiles: 1 as const,
 		consumeOwnerSetting,
-		...inboxHelperQueueFacade(impl),
-		...(impl.leadThinking && impl.applyLeadThinking
-			? { leadThinking: impl.leadThinking, applyLeadThinking: impl.applyLeadThinking }
-			: {}),
+		...queueExtensionFacade(impl),
 		...(impl.commitQuestion && impl.consumeQuestionCommit
 			? {
 					commitQuestion: impl.commitQuestion,

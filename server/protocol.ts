@@ -374,27 +374,8 @@ export interface UiTaskLaunch extends UiTaskProfile {
 	from: Record<keyof UiTaskProfile, "task" | "queue" | "app">;
 }
 
-/** Accepted inputs of the proposal's turn, not proof of plan consent or work authority. */
-export type UiTaskRequesterInput =
-	| { kind: "owner"; channel: "browser" | "telegram"; id: string; person?: string } // person: which owner (Ops #973)
-	| {
-			kind: "role";
-			role: string;
-			id: string;
-			message: "question" | "request" | "reply";
-			forOwner?: true;
-			ownerIds?: string[];
-			tags?: string[];
-			person?: string; // which owner the sender's turn or task is for; absent = the default owner (Shine)
-			via?: "inbox-helper";
-			opKey?: string;
-			payloadSha256?: string;
-	  }
-	| { kind: "unknown" };
-export interface UiTaskRequester {
-	v: 1;
-	inputs: UiTaskRequesterInput[];
-}
+import type { UiTaskRequester } from "./task-requester-wire.js";
+export type { UiTaskRequester, UiTaskRequesterInput } from "./task-requester-wire.js";
 
 /** owner-contacts (Roles D3): one of the owner's messages to a role's home chat and how far it got. Display
  *  only. A missing time means that stage wasn't recorded, never that it didn't happen. */
