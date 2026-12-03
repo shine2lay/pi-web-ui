@@ -5,6 +5,9 @@ import { loadHelperLaunchDefaults, type HelperDefaultPorts } from "./inbox-helpe
 import type { InboxHomeHost } from "./inbox-home-host.js";
 import type { InboxHelperQueueMethods } from "./inbox-helper-queue-facade.js";
 import { validateRawToolInvocation } from "./specialist-raw-runtime.js";
+import { currentHelperHomeHandoff, selectHelperHomeHandoff } from "./inbox-helper-handoff.js";
+import type { RoleMessageHost } from "./role-messages.js";
+import { samePath } from "./identities.js";
 import { helperHomeQueueTransport, type HelperHomeQueueHost } from "./inbox-helper-home-queue.js";
 
 export interface PriorityHelperPorts {
@@ -12,6 +15,7 @@ export interface PriorityHelperPorts {
 	queueRoot: string;
 	defaults: HelperDefaultPorts;
 	queueHost: HelperHomeQueueHost;
+	deliverHome: NonNullable<RoleMessageHost["helperHandoff"]>["dispatch"];
 	launcher: Omit<HelperLaunchPorts, "worker" | "accepted">;
 	lifecycle: Omit<
 		InboxHelperHostPorts,
@@ -72,6 +76,19 @@ export async function composePriorityHelpers(ports: PriorityHelperPorts) {
 		host,
 		queueFacade: { ...queueMethods, validateRawToolInvocation },
 		helperDelivery: controller.forDelivery,
+		helperHandoff: {
+			select: (row) => selectHelperHomeHandoff(runtime, row, (role) => ports.queueHost.home(role)),
+			current: (row, handoff) => {
+				const fresh = currentHelperHomeHandoff(runtime, row, (role) => ports.queueHost.home(role));
+				return (
+					!!fresh &&
+					fresh.leaseId === handoff.leaseId &&
+					fresh.epoch === handoff.epoch &&
+					samePath(fresh.file, handoff.file)
+				);
+			},
+			dispatch: ports.deliverHome,
+		} satisfies NonNullable<RoleMessageHost["helperHandoff"]>,
 		lastLaunchDecision: defaults.lastDecision,
 	};
 }

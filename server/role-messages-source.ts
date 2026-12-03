@@ -4,6 +4,7 @@ import { roleMessagesHourlyExempt } from "./role-message-limits.js";
 
 /** Closed history target; waiting messages and open obligations are never dropped. */
 import { isHelperTransportEvidence } from "./inbox-helper-delivery.js";
+import { validHomeHandoffIntent } from "./inbox-helper-handoff.js";
 
 export const ROLE_MESSAGES_KEEP = 1000;
 const HOUR_MS = 60 * 60 * 1000;
@@ -81,6 +82,7 @@ export function parseRoleMessagesSource(raw: string): RoleMessagesSource {
 			if (row[key] !== undefined && !natural(row[key])) invalid();
 		}
 		if (row.helperTransport !== undefined && !isHelperTransportEvidence(row.helperTransport)) invalid();
+		if (row.homeHandoff !== undefined && !validHomeHandoffIntent(row.homeHandoff)) invalid();
 		if (row.forOwner !== undefined && typeof row.forOwner !== "boolean") invalid();
 		for (const key of ["tags", "ownerIds"]) {
 			const value = row[key];

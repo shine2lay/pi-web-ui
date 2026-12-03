@@ -28,16 +28,24 @@ it("installed baseline refuses composition before accessing the priority runtime
 it("isolated priority composition accepts the original through the native delivery scan", async () => {
 	const w = await world();
 	const home = vi.fn(async () => ({ ok: true as const }));
+	let busy = true;
+	let nativeAccepted = 0;
+	let helperId = "";
 	const file = join(data, "helper-priority-messages.json");
 	let composed: Awaited<ReturnType<typeof composePriorityHelpers>>;
 	const messages = new RoleMessages(
 		file,
 		{
 			roles: () => w.roles,
-			chatState: () => "working",
+			chatState: () => (busy ? "working" : "idle"),
 			deliver: home,
 			note: home,
 			helperDelivery: (row, target) => composed.helperDelivery(row, target),
+			helperHandoff: {
+				select: (row) => composed.helperHandoff.select(row),
+				current: (row, handoff) => composed.helperHandoff.current(row, handoff),
+				dispatch: (target, text) => composed.helperHandoff.dispatch(target, text),
+			},
 		},
 		clock,
 	);
@@ -57,6 +65,11 @@ it("isolated priority composition accepts the original through the native delive
 			queueRoot: dirname(fileURLToPath(inboxRepoFile("pi-queue", "helper-launch.ts"))),
 			defaults: { read: async () => ({ cwd: data, same: {} }), now: clock, wake: () => {} },
 			queueHost: { home: (role) => (role === "beta" ? B : undefined), dispatch: async () => false },
+			deliverHome: async (target, lazy) => {
+				const text = lazy.compose();
+				if (target === B && lazy.current() && text && messages.causalityOf(B, text).kind === "record") nativeAccepted++;
+				return { ok: false }; // Simulated lost acknowledgement: never retry blindly.
+			},
 			admission: (role, homeChat) => ({ role, homeChat, homeWorking: true, k: 3 }),
 			launcher: {
 				item: (_role, id) => {
@@ -66,6 +79,7 @@ it("isolated priority composition accepts the original through the native delive
 				client: async () => ({
 					openTaskChat: async (_options, prepared) => {
 						if (!prepared.current()) throw new Error("fixture stale before preflight");
+						helperId = prepared.sessionManager.getSessionId();
 						prepared.accepted("started");
 						return {
 							sessionFile: prepared.sessionManager.getSessionFile()!,
@@ -101,6 +115,18 @@ it("isolated priority composition accepts the original through the native delive
 		expect(row.replyId).toBeUndefined();
 		expect(priority.runtime.audit("beta", "beta").filter((line) => line.op === "claim")).toHaveLength(1);
 		expect(home).not.toHaveBeenCalled();
+		const original = structuredClone(row.helperTransport);
+		await composed.host.release(helperId, "check");
+		await messages.tick();
+		expect(nativeAccepted).toBe(0);
+		busy = false;
+		await messages.tick();
+		await messages.tick();
+		expect(nativeAccepted).toBe(1);
+		expect(messages.byId(row.id)?.helperTransport).toEqual(original);
+		expect(messages.byId(row.id)?.homeHandoff).toMatchObject({ file: B, epoch: original?.epoch });
+		expect(messages.byId(row.id)?.replyId).toBeUndefined();
+		expect(messages.rows(Infinity)).toHaveLength(1);
 	} finally {
 		messages.stop();
 	}

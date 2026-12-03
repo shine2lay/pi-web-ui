@@ -80,6 +80,7 @@ import {
 	type HelperDeliveryDisposition,
 	type HelperTransportEvidence,
 } from "./inbox-helper-delivery.js";
+import type { HelperHomeHandoff, HomeHandoffIntent } from "./inbox-helper-handoff.js";
 import { fileRoleMessagePersistence, type RoleMessagePersistence } from "./role-message-persistence.js";
 export type { RoleMessagePersistence } from "./role-message-persistence.js";
 import { roleMessageEvidenceText, roleMessageIdOf } from "./role-message-evidence.js";
@@ -200,6 +201,8 @@ export interface RoleMessageRecord {
 	targetChat?: string;
 	/** Original helper transport receipt stays intact across a later HOME handoff. */
 	helperTransport?: HelperTransportEvidence;
+	/** Durable reservation, retained when native acceptance is unknown. */
+	homeHandoff?: HomeHandoffIntent;
 	/** The target transcript's size before the first send: the header is looked for after it. */
 	scanFrom?: number;
 	/** sha1 of the delivered text (the page's card is shown only for exactly this text). */
@@ -371,6 +374,14 @@ const inSchedulingContext: RoleMessageSchedule = (schedule) => schedule();
 export interface RoleMessageHost extends tagRules.TagGovernanceHost, Partial<PeerDeliveryHost> {
 	/** Optional native helper selection; the caller must provide qualified preflight evidence. */
 	helperDelivery?(record: Readonly<RoleMessageRecord>, home: string): Promise<HelperDeliveryDisposition>;
+	helperHandoff?: {
+		select(record: Readonly<RoleMessageRecord>): Promise<HelperHomeHandoff | undefined>;
+		current(record: Readonly<RoleMessageRecord>, handoff: HelperHomeHandoff): boolean;
+		dispatch(
+			file: string,
+			text: { compose(): string | undefined; current(): boolean },
+		): Promise<{ ok: boolean; busy?: boolean }>;
+	};
 	/** Canonical inbox projection: open/claimed sources and pending effect original/reply IDs. */
 	retentionPins?(): ReadonlySet<string>;
 	/** Reorder existing waiting rows only; recipient/route policy belongs to the inbox service. */
@@ -1766,7 +1777,11 @@ export class RoleMessages {
 		if (!id) return { kind: "none" };
 		const r = this.chainFact(id);
 		if (!r?.hash) return { kind: "unknown", reason: "missing" };
-		if (sha1(roleMessageEvidenceText(text)) !== r.hash) return { kind: "unknown", reason: "contradictory" };
+		const hash = sha1(roleMessageEvidenceText(text));
+		const handoff = this.byId(id)?.homeHandoff;
+		if (handoff && sessionFile && samePath(handoff.file, sessionFile) && handoff.hash === hash)
+			return { kind: "record", record: r, exactTarget: true };
+		if (hash !== r.hash) return { kind: "unknown", reason: "contradictory" };
 		return { kind: "record", record: r, exactTarget: !!sessionFile && !!r.target && samePath(r.target, sessionFile) };
 	}
 
@@ -1913,6 +1928,18 @@ export class RoleMessages {
 							this.log(`${r.id}: ${(err as Error).message}`);
 						}
 					}
+					if (this.host.helperHandoff) {
+						for (const r of this.data.messages.filter(
+							(m) => m.state === "delivered" && !m.replyId && !m.homeHandoff && !m.peer && !noTurn(m),
+						)) {
+							if (this.data.paused || this.stopped) break;
+							try {
+								await this.handoffToHome(r, this.host.helperHandoff);
+							} catch {
+								this.log(`${r.id}: HOME handoff held`);
+							}
+						}
+					}
 					for (const r of this.data.messages.filter((m) => m.peerReceipt === "pending")) {
 						try {
 							if (await settlePeerReceipt(r, this.host)) this.save();
@@ -2017,6 +2044,41 @@ export class RoleMessages {
 		return { file: role.homeChat, label: "home chat" };
 	}
 
+	private async handoffToHome(
+		r: RoleMessageRecord,
+		port: NonNullable<RoleMessageHost["helperHandoff"]>,
+	): Promise<void> {
+		if (this.persistenceUncertain || !this.data.messages.includes(r)) return;
+		const handoff = await port.select(structuredClone(r));
+		if (
+			!handoff ||
+			handoff.msgId !== r.id ||
+			handoff.role !== r.to.role ||
+			r.homeHandoff ||
+			this.stopped ||
+			this.data.paused ||
+			this.host.chatState(handoff.file) === "working" ||
+			!port.current(r, handoff)
+		)
+			return;
+		const text = roleMessageText(r, { ownerAnswer: !!this.ownerAnswerOf(r.id) });
+		const intent = { file: handoff.file, epoch: handoff.epoch, leaseId: handoff.leaseId, hash: sha1(text) };
+		r.homeHandoff = intent;
+		if (!this.save()) return;
+		const current = () =>
+			!this.stopped &&
+			!this.data.paused &&
+			!this.persistenceUncertain &&
+			r.homeHandoff === intent &&
+			port.current(r, handoff);
+		// Unknown acceptance holds the original reservation. Only a definite busy refusal can clear it.
+		const result = await port.dispatch(handoff.file, { current, compose: () => (current() ? text : undefined) });
+		if (!result.ok && result.busy && r.homeHandoff === intent) {
+			delete r.homeHandoff;
+			this.save();
+		}
+	}
+
 	private async step(
 		r: RoleMessageRecord,
 		delivery: Pick<RoleMessageHost, "deliver" | "note"> = this.host,
@@ -2107,8 +2169,7 @@ export class RoleMessages {
 			if (selected.kind === "helper-accepted") {
 				if (recordHelperDelivery(r, selected, this.now())) {
 					this.inFlight.delete(r.id);
-					this.save();
-					this.deliverySettled(r, r.deliveredAt!);
+					if (this.save()) this.deliverySettled(r, r.deliveredAt!);
 				}
 				// Invalid or superseded evidence never falls through to a second delivery.
 				return;
