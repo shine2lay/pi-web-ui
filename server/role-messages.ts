@@ -75,6 +75,11 @@ import type { GuardPolicy } from "./role-message-guard-contract-v2.js";
 import { readQueueEntries } from "./queue-entries-tail.js";
 import { statusHint } from "./turn-status.js";
 import { parseRoleMessagesSource, pruneRoleMessages, roleMessageDroppedFacts } from "./role-messages-source.js";
+import {
+	recordHelperDelivery,
+	type HelperDeliveryDisposition,
+	type HelperTransportEvidence,
+} from "./inbox-helper-delivery.js";
 import { fileRoleMessagePersistence, type RoleMessagePersistence } from "./role-message-persistence.js";
 export type { RoleMessagePersistence } from "./role-message-persistence.js";
 import { roleMessageEvidenceText, roleMessageIdOf } from "./role-message-evidence.js";
@@ -193,6 +198,8 @@ export interface RoleMessageRecord {
 	target?: string;
 	/** That chat, in words ("home chat", "Queue #N", chat "<title>"). */
 	targetChat?: string;
+	/** Original helper transport receipt stays intact across a later HOME handoff. */
+	helperTransport?: HelperTransportEvidence;
 	/** The target transcript's size before the first send: the header is looked for after it. */
 	scanFrom?: number;
 	/** sha1 of the delivered text (the page's card is shown only for exactly this text). */
@@ -362,6 +369,8 @@ const inSchedulingContext: RoleMessageSchedule = (schedule) => schedule();
 
 /** What the server does for the delivery (AgentService). */
 export interface RoleMessageHost extends tagRules.TagGovernanceHost, Partial<PeerDeliveryHost> {
+	/** Optional native helper selection; the caller must provide qualified preflight evidence. */
+	helperDelivery?(record: Readonly<RoleMessageRecord>, home: string): Promise<HelperDeliveryDisposition>;
 	/** Canonical inbox projection: open/claimed sources and pending effect original/reply IDs. */
 	retentionPins?(): ReadonlySet<string>;
 	/** Reorder existing waiting rows only; recipient/route policy belongs to the inbox service. */
@@ -2092,6 +2101,19 @@ export class RoleMessages {
 		// An FYI starts no turn: it is added to the chat and read with its next message. queue-paused: so is
 		// anything for a task's chat the owner paused; the chat reads it once the pause is lifted.
 		const paused = !r.peer && !noTurn(r) && (await taskChatPaused(target));
+		if (this.host.helperDelivery && !resumeFile && !r.peer && !paused && !noTurn(r)) {
+			const selected = await this.host.helperDelivery(structuredClone(r), target);
+			if (selected.kind === "defer") return;
+			if (selected.kind === "helper-accepted") {
+				if (recordHelperDelivery(r, selected, this.now())) {
+					this.inFlight.delete(r.id);
+					this.save();
+					this.deliverySettled(r, r.deliveredAt!);
+				}
+				// Invalid or superseded evidence never falls through to a second delivery.
+				return;
+			}
+		}
 		// quiet-turns: a message routed before an update changed its hint line goes in with the new text; the
 		// store's hash follows what is sent, so the page still gets its stamp.
 		if (r.hash !== sha1(text)) {

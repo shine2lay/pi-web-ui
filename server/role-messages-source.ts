@@ -3,6 +3,8 @@ import type { RoleMessageRecord } from "./role-messages.js";
 import { roleMessagesHourlyExempt } from "./role-message-limits.js";
 
 /** Closed history target; waiting messages and open obligations are never dropped. */
+import { isHelperTransportEvidence } from "./inbox-helper-delivery.js";
+
 export const ROLE_MESSAGES_KEEP = 1000;
 const HOUR_MS = 60 * 60 * 1000;
 /** role-reports: how many days back a report may be asked for (the day must be over). */
@@ -78,6 +80,7 @@ export function parseRoleMessagesSource(raw: string): RoleMessagesSource {
 		for (const key of ["scanFrom", "nextTryAt", "deliveredAt"]) {
 			if (row[key] !== undefined && !natural(row[key])) invalid();
 		}
+		if (row.helperTransport !== undefined && !isHelperTransportEvidence(row.helperTransport)) invalid();
 		if (row.forOwner !== undefined && typeof row.forOwner !== "boolean") invalid();
 		for (const key of ["tags", "ownerIds"]) {
 			const value = row[key];
