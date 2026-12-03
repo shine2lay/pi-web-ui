@@ -158,7 +158,7 @@ function entryOf(line: string, strict = false): TaskQueueEntryLike | undefined {
 /** Authority reads must never turn a partial/unreadable transcript into qualified absence.
  * Reuses the existing entry/header interpretation, but not the tolerant display cache.
  */
-export async function readQueueEntriesQualified(file: string): Promise<TaskQueueEntryLike[]> {
+export async function readQualifiedTranscript(file: string): Promise<unknown[]> {
 	const handle = await open(file, "r");
 	try {
 		const before = await handle.stat();
@@ -178,15 +178,22 @@ export async function readQueueEntriesQualified(file: string): Promise<TaskQueue
 		const lines = text.split("\n").filter((line) => line.trim());
 		const header = lines.length ? headerLine(lines[0]) : undefined;
 		if (!header?.id) throw new Error("E_RPI_UNKNOWN: missing queue session header");
-		const entries: TaskQueueEntryLike[] = [{ type: "session", id: header.id }];
-		for (const line of lines) {
-			const entry = entryOf(line, true);
-			if (entry) entries.push(entry);
+		try {
+			return lines.map((line) => JSON.parse(line));
+		} catch {
+			throw new Error("E_RPI_UNKNOWN: malformed session journal");
 		}
-		return entries;
 	} finally {
 		await handle.close();
 	}
+}
+
+export async function readQueueEntriesQualified(file: string): Promise<TaskQueueEntryLike[]> {
+	const [head, ...rows] = (await readQualifiedTranscript(file)) as TaskQueueEntryLike[];
+	return [
+		{ type: "session", id: head.id },
+		...rows.filter((row) => row?.type === "custom" && row.customType === TASK_QUEUE_ENTRY_TYPE),
+	];
 }
 
 /**

@@ -14,6 +14,13 @@ export function inboxQueueForRole(ports: InboxRuntimePorts, role: string): Inbox
 	return typeof ports.queue === "function" ? ports.queue(role) : ports.queue;
 }
 
+export function compareInboxPriority(
+	a: Pick<InboxView, "effectivePriority" | "at" | "key">,
+	b: Pick<InboxView, "effectivePriority" | "at" | "key">,
+): number {
+	return a.effectivePriority.localeCompare(b.effectivePriority) || a.at - b.at || a.key.localeCompare(b.key);
+}
+
 export interface InboxCoordination {
 	item(): InboxView | undefined;
 	current(claim: InboxClaim, ending?: boolean): InboxView;

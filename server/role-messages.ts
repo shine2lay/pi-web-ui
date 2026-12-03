@@ -1009,6 +1009,17 @@ export class RoleMessages {
 		});
 	}
 
+	/** Reconcile only after the priority coordinator proves the exact native input and lease. */
+	recoverHelperDelivery(receipt: Extract<HelperDeliveryDisposition, { kind: "helper-accepted" }>): boolean {
+		const row = this.byId(receipt.msgId);
+		if (!row || this.persistenceUncertain) return false;
+		if (row.state === "delivered" || row.state === "replied") return true; // Preserve prior transport.
+		if (!recordHelperDelivery(row, receipt, this.now()) || !this.save()) return false;
+		this.inFlight.delete(row.id);
+		this.deliverySettled(row, row.deliveredAt!);
+		return true;
+	}
+
 	byId(id: string): RoleMessageRecord | undefined {
 		return this.data.messages.find((m) => m.id === id);
 	}

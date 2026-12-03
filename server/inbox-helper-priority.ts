@@ -8,6 +8,7 @@ import { validateRawToolInvocation } from "./specialist-raw-runtime.js";
 import { currentHelperHomeHandoff, selectHelperHomeHandoff } from "./inbox-helper-handoff.js";
 import type { RoleMessageHost } from "./role-messages.js";
 import { samePath } from "./identities.js";
+import { recoverHelperInput } from "./inbox-helper-startup.js";
 import { helperHomeQueueTransport, type HelperHomeQueueHost } from "./inbox-helper-home-queue.js";
 
 export interface PriorityHelperPorts {
@@ -54,6 +55,8 @@ export async function composePriorityHelpers(ports: PriorityHelperPorts) {
 	});
 	const controller = new InboxHelperController(host, ports.admission);
 	if (runtime.ports.queue) throw new Error("E_RPI_CONFLICT");
+	runtime.ports.qualifiedOrphanHelper = (claim) =>
+		recoverHelperInput(runtime, claim, ports.lifecycle.authority, ports.launcher.item);
 	runtime.ports.queue = (role) => {
 		const target = transport(role);
 		return (

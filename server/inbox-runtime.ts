@@ -1,5 +1,6 @@
 /** Canonical inbox coordinator; helper callers require the separately installed trusted host. */
-import { inboxQueueForRole, type InboxCoordination } from "./inbox-coordination.js";
+import { compareInboxPriority, inboxQueueForRole, type InboxCoordination } from "./inbox-coordination.js";
+export { compareInboxPriority } from "./inbox-coordination.js";
 import { prepareNativeDispatch, receiptNativeDispatch, type NativeDispatch } from "./inbox-native-dispatch.js";
 import { randomUUID } from "node:crypto";
 import { claimInboxHelper, inboxEffectKey, taskInboxHelper } from "./inbox-helper-coordinator.js";
@@ -31,6 +32,7 @@ export interface InboxRuntimePorts {
 		| undefined;
 	/** HOME queue's canonical command/journal boundary, not a second task store. */
 	queue?: InboxQueuePort | ((role: string) => InboxQueuePort | undefined);
+	qualifiedOrphanHelper?(claim: InboxClaim): Promise<boolean>;
 }
 export interface InboxTaskIntent {
 	homeSession: string;
@@ -65,13 +67,6 @@ export interface InboxAlarmProjection {
 export type InboxRead = { status: "ok"; items: InboxView[] } | { status: "unknown"; source: string; reason: string };
 export type InboxClaim = { key: string; session: string } & InboxFence;
 export type InboxClaimResult = InboxClaim | { code: string } | { skipped: true };
-
-export function compareInboxPriority(
-	a: Pick<InboxView, "effectivePriority" | "at" | "key">,
-	b: Pick<InboxView, "effectivePriority" | "at" | "key">,
-): number {
-	return a.effectivePriority.localeCompare(b.effectivePriority) || a.at - b.at || a.key.localeCompare(b.key);
-}
 
 /** Constructor captures ports only. Helpers and native task effects are not activated here. */
 export class InboxRuntime {
@@ -362,11 +357,15 @@ export class InboxRuntime {
 				.read()
 				.filter((l) => l.key === item.key && l.op === "claim")
 				.at(-1);
-			if (line?.op === "claim")
-				await this.end(
-					{ key: item.key, session: line.holder.session, leaseId: line.leaseId, epoch: line.epoch },
-					"crashed",
-				);
+			if (line?.op !== "claim") continue;
+			const claim = { key: item.key, session: line.holder.session, leaseId: line.leaseId, epoch: line.epoch };
+			if (
+				line.holder.kind === "helper" &&
+				this.ports.qualifiedOrphanHelper &&
+				!(await this.ports.qualifiedOrphanHelper(claim))
+			)
+				continue;
+			await this.end(claim, "crashed");
 		}
 	}
 	async reply(
