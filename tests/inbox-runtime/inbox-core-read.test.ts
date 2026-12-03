@@ -22,6 +22,8 @@ for (const id of ["C-PRI-7", "C-PRI-8", "C-PRI-9", "C-PRI-10", "C-PRI-11", "C-PR
 		await seed(h, (records) => {
 			const r = records.find((r) => r.id === h.id)!;
 			Object.assign(r, c.input.record);
+			// The frozen vector specifies the phase only; the real source codec requires guard provenance fields.
+			if (r.guard?.phase === "decision") r.guard = { ...r.guard, requestId: "fixture-request", generation: "1" };
 			if (r.kind === "reply") {
 				r.replyTo = "rm-original";
 				if (c.input.original)

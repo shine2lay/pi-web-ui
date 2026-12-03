@@ -21,6 +21,8 @@ it("HOME ordinary request accepts one real reply and rejects a second", async ()
 	expect(second.code).toBe("E_RPI_ALREADY_REPLIED");
 	expect(h.w.rm.rows(Number.POSITIVE_INFINITY).filter((r) => r.kind === "reply" && r.replyTo === h.id)).toHaveLength(1);
 });
+import { releaseInboxHelper } from "../../server/inbox-helper-coordinator.js";
+
 for (const id of [
 	"C-LEASE-1",
 	"C-LEASE-2",
@@ -81,7 +83,8 @@ for (const id of [
 			} else if (raw.op === "session_close" || raw.op === "release") {
 				const claim = claims.get(String(raw.lease));
 				if (!claim) throw new Error("Missing named claim");
-				await h.runtime.end(claim, raw.op === "release" ? "released_to_home" : "crashed");
+				if (raw.op === "release") await releaseInboxHelper(h.runtime, claim, "check");
+				else await h.runtime.end(claim, "crashed");
 			} else if (raw.op === "restart") {
 				h.runtime = new InboxRuntime(h.runtime.ports);
 				await h.runtime.recover();

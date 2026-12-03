@@ -17,6 +17,6 @@ export function inboxQueueForRole(ports: InboxRuntimePorts, role: string): Inbox
 export interface InboxCoordination {
 	item(): InboxView | undefined;
 	current(claim: InboxClaim, ending?: boolean): InboxView;
-	lines(): readonly InboxLine[];
+	lines(allKeys?: boolean): readonly InboxLine[];
 	append(fields: InboxMutation): void;
 }

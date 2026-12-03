@@ -121,7 +121,7 @@ export class InboxRuntime {
 					if (claim.key !== key) throw new Error("E_RPI_TARGET");
 					return this.current(claim, ending);
 				},
-				lines: () => this.ledger.read().filter((line) => line.key === key),
+				lines: (allKeys) => this.ledger.read().filter((line) => allKeys || line.key === key),
 				append: (fields) => {
 					const item = this.item(key);
 					if (!item) throw new Error("E_RPI_UNKNOWN");
@@ -198,7 +198,7 @@ export class InboxRuntime {
 							: { skipped: true };
 					}
 				}
-				if (!claimable) return { code: item.lifecycle.state === "replied" ? "E_RPI_ALREADY_REPLIED" : "E_RPI_BUSY" };
+				if (!claimable) return { code: item.lifecycle.state === "replied" ? "E_RPI_NOT_OPEN" : "E_RPI_BUSY" };
 				if (takeover && item.lifecycle.lease && lastClaim?.op === "claim") {
 					this.append(item, {
 						op: "attempt",

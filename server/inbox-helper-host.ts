@@ -4,11 +4,16 @@
  */
 import { randomUUID } from "node:crypto";
 import type { InboxClaim, InboxClaimResult, InboxRuntime, InboxTaskIntent, InboxTaskResult } from "./inbox-runtime.js";
-import { claimInboxHelper, inboxEffectId, inboxEffectKey, taskInboxHelper } from "./inbox-helper-coordinator.js";
+import {
+	claimInboxHelper,
+	inboxEffectId,
+	inboxEffectKey,
+	releaseInboxHelper,
+	taskInboxHelper,
+} from "./inbox-helper-coordinator.js";
 import { InboxHelperTickets, type HelperTicketAcceptancePorts } from "./inbox-helper-tickets.js";
 import type { loadHelperAuthority } from "./inbox-helper-authority.js";
 import { startTaskChat } from "./task-chat-start.js";
-import { inboxDigest } from "./inbox-home-reader.js";
 import { samePath } from "./identities.js";
 import { readInboxHelperBranch } from "./inbox-helper-branch.js";
 import type { InboxClass, InboxNeed, InboxOutcome, InboxPriority } from "./shared/inbox-wire.js";
@@ -444,17 +449,7 @@ export class InboxHelperHost {
 		const record = this.sessions.get(sessionId);
 		if (!record) throw error("E_RPI_UNKNOWN");
 		if (record.ended) return;
-		await this.ports.runtime.coordinate(record.claim.key, async (context) => {
-			context.current(record.claim);
-			context.append({
-				op: "release",
-				leaseId: record.claim.leaseId,
-				epoch: record.claim.epoch,
-				reason: "needs_home",
-				need,
-				...(note === undefined ? {} : { noteSha256: inboxDigest(note) }),
-			});
-		});
+		await releaseInboxHelper(this.ports.runtime, record.claim, need, note);
 		record.ended = true;
 		this.tickets.revoke(record.claim);
 		await this.cleanup(record);

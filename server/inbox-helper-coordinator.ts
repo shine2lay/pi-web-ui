@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { inboxDigest } from "./inbox-home-reader.js";
 import { inboxQueueForRole } from "./inbox-coordination.js";
 import type { InboxClaim, InboxClaimResult, InboxRuntime, InboxTaskResult } from "./inbox-runtime.js";
+import type { InboxNeed } from "./shared/inbox-wire.js";
 import { inboxClaimable } from "./shared/inbox-wire.js";
 
 /** U602.1 logical effect identity; not the concrete ticket/guard operation reference. */
@@ -30,24 +31,67 @@ export function claimInboxHelper(
 	/** Trusted reader admission recheck at the canonical claim write; never model input. */
 	eligible?: () => boolean,
 ): Promise<InboxClaimResult> {
-	return runtime.coordinate(key, async (context) => {
-		const item = context.item();
-		if (!item) return { code: "E_RPI_UNKNOWN" };
-		if (holder.kind !== "helper" || holder.role !== item.role || !holder.session) return { code: "E_RPI_ROLE" };
-		if (
-			item.route !== "helper_eligible" ||
-			item.effectivePriority === "P0" ||
-			item.person !== null ||
-			item.class === "passive"
-		) {
-			return { code: "E_RPI_HOME_ONLY" };
-		}
-		if (!inboxClaimable(item)) return { code: item.lifecycle.state === "claimed" ? "E_RPI_CLAIMED" : "E_RPI_NOT_OPEN" };
-		if (eligible && !eligible()) return { skipped: true };
-		const epochs = context.lines().flatMap((line) => (line.op === "claim" ? [line.epoch] : []));
-		const fence = { leaseId: randomUUID(), epoch: Math.max(0, ...epochs) + 1 };
-		context.append({ op: "claim", holder, ...fence });
-		return { key, session: holder.session, ...fence };
+	return runtime
+		.coordinate<InboxClaimResult>(key, async (context) => {
+			const item = context.item();
+			if (!item) return { code: "E_RPI_UNKNOWN" };
+			if (holder.kind !== "helper" || holder.role !== item.role || !holder.session) return { code: "E_RPI_ROLE" };
+			if (
+				item.route !== "helper_eligible" ||
+				item.effectivePriority === "P0" ||
+				item.person !== null ||
+				item.class === "passive"
+			) {
+				return { code: "E_RPI_ROUTE" };
+			}
+			if (!inboxClaimable(item))
+				return { code: item.lifecycle.state === "claimed" ? "E_RPI_CLAIMED" : "E_RPI_NOT_OPEN" };
+			if (sessionHasHelperLease(context.lines(true), holder.session)) return { code: "E_RPI_BUSY" };
+			if (eligible && !eligible()) return { skipped: true };
+			const epochs = context.lines().flatMap((line) => (line.op === "claim" ? [line.epoch] : []));
+			const fence = { leaseId: randomUUID(), epoch: Math.max(0, ...epochs) + 1 };
+			context.append({ op: "claim", holder, ...fence });
+			return { key, session: holder.session, ...fence };
+		})
+		.catch(() => ({ code: "E_RPI_UNKNOWN" }));
+}
+
+/** Fold the canonical ledger without introducing a secondary lease registry. */
+function sessionHasHelperLease(
+	lines: ReturnType<import("./inbox-coordination.js").InboxCoordination["lines"]>,
+	session: string,
+): boolean {
+	const live = new Map<string, string>();
+	for (const line of lines) {
+		if (line.op === "claim") {
+			live.delete(line.key);
+			if (line.holder.kind === "helper" && line.holder.session === session) live.set(line.key, line.leaseId);
+		} else if (
+			(line.op === "release" || line.op === "attempt" || (line.op === "effect_done" && line.effect === "reply")) &&
+			live.get(line.key) === line.leaseId
+		)
+			live.delete(line.key);
+	}
+	return live.size > 0;
+}
+
+export function releaseInboxHelper(
+	runtime: InboxRuntime,
+	claim: InboxClaim,
+	need: InboxNeed,
+	note?: string,
+): Promise<void> {
+	return runtime.coordinate(claim.key, async (context) => {
+		context.current(claim);
+		const holder = context.lines().findLast((line) => line.op === "claim");
+		if (holder?.holder.kind !== "helper") throw new Error("E_RPI_TARGET");
+		context.append({
+			op: "release",
+			...claimFence(claim),
+			reason: "needs_home",
+			need,
+			...(note === undefined ? {} : { noteSha256: inboxDigest(note) }),
+		});
 	});
 }
 
