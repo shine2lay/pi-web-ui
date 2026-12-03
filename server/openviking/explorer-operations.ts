@@ -6,7 +6,6 @@
  *
  * R-EXPLORER-WRITE-3: one in-process lock per uri serialises stat -> read -> write for edit, delete and undo.
  * R-EXPLORER-WRITE-4: a line is appended only after its store call succeeded; a failed append leaves the change.
- * R-OWNER-UNDO-1: asking to confirm an undo freezes a held delete (`undo_pending`); it never runs from there.
  * Operations are kept, without their text, for the process's life so a late undo answers `410 { state }`.
  */
 import { createHash, randomBytes } from "node:crypto";
@@ -202,34 +201,12 @@ export class ExplorerOperations {
 	}
 
 	/**
-	 * R-OWNER-UNDO-1: the owner asked to confirm an undo (`owner/write/options`), the challenge good until
-	 * `untilMs`. Inside the window a held delete moves to `undo_pending` (its store call never runs from there) and an
-	 * edit's undo stays open until the challenge expires. Returns the state after the ask.
-	 */
-	askUndo(operationId: unknown, untilMs: number): OpenVikingOperationState {
-		const op = this.find(operationId);
-		if (op.kind === "delete" && op.state === "undo_pending") {
-			if (untilMs > op.windowEndsMs) this.rearm(op, untilMs, () => this.expireUndoAsk(op));
-			return op.state;
-		}
-		if (!this.undoOpen(op)) throw this.windowClosed(op);
-		if (op.kind === "delete") {
-			op.state = "undo_pending";
-			this.rearm(op, untilMs, () => this.expireUndoAsk(op));
-		} else if (untilMs > op.windowEndsMs) {
-			this.rearm(op, untilMs, () => this.closeEdit(op));
-		}
-		return op.state;
-	}
-
-	/**
 	 * The shutdown hook: every held delete not yet sent to the store ends `not_applied_restart` (synchronously, so a
 	 * process `exit` listener may call it too), then deletes already sent are awaited. Calling it again is a no-op.
 	 */
 	shutdown(): Promise<void> {
 		for (const op of this.ops.values()) {
-			if (op.kind !== "delete" || op.closing) continue;
-			if (op.state !== "pending" && op.state !== "undo_pending") continue;
+			if (op.kind !== "delete" || op.closing || op.state !== "pending") continue;
 			this.end(op, "not_applied_restart");
 			this.line(
 				op.id,
@@ -245,7 +222,7 @@ export class ExplorerOperations {
 		return Promise.allSettled(this.closings).then(() => undefined);
 	}
 
-	/** An operation's state (tests and the confirmation route); null for an unknown id. */
+	/** An operation's state (tests); null for an unknown id. */
 	stateOf(operationId: string): OpenVikingOperationState | null {
 		return this.ops.get(operationId)?.state ?? null;
 	}
@@ -253,8 +230,8 @@ export class ExplorerOperations {
 	// ---- transitions ----
 
 	private undoDelete(op: DeleteOperation): OpenVikingUndoResponse {
-		if (op.state !== "undo_pending" && !this.undoOpen(op)) throw this.windowClosed(op);
-		this.cancelDelete(op, "applied");
+		if (!this.undoOpen(op)) throw this.windowClosed(op);
+		this.cancelDelete(op);
 		return { operation_id: op.id, state: "cancelled" };
 	}
 
@@ -355,17 +332,10 @@ export class ExplorerOperations {
 		run.then(done, done);
 	}
 
-	/** Confirmation challenge expired unused: the delete is cancelled all the same, recorded as unconfirmed. */
-	private expireUndoAsk(op: DeleteOperation): void {
-		op.timer = null;
-		if (op.state === "undo_pending") this.cancelDelete(op, "unconfirmed");
-	}
-
-	private cancelDelete(op: DeleteOperation, undoOutcome: "applied" | "unconfirmed"): void {
+	private cancelDelete(op: DeleteOperation): void {
 		this.end(op, "cancelled");
 		const kept = `${op.beforeBytes} bytes kept`;
-		const undid = undoOutcome === "applied" ? "owner undid a delete" : "owner undo of a delete was never confirmed";
-		this.line(op.id, op.target, "owner_undo", undoOutcome, "delete", null, null, `${undid}: ${kept}`);
+		this.line(op.id, op.target, "owner_undo", "applied", "delete", null, null, `owner undid a delete: ${kept}`);
 		this.line(
 			op.id,
 			op.target,
@@ -399,7 +369,7 @@ export class ExplorerOperations {
 
 	private refuseIfDeletePending(uri: string): void {
 		for (const op of this.ops.values()) {
-			if (op.kind === "delete" && op.target.uri === uri && (op.state === "pending" || op.state === "undo_pending")) {
+			if (op.kind === "delete" && op.target.uri === uri && op.state === "pending") {
 				throw explorerRefusal("DELETE_PENDING", "A delete of this note is pending.", { operation_id: op.id });
 			}
 		}
@@ -414,12 +384,6 @@ export class ExplorerOperations {
 
 	private armWindow(op: Operation, onEnd: () => void): void {
 		op.timer = this.deps.clock.setTimer(op.windowEndsMs - this.deps.clock.now(), onEnd);
-	}
-
-	private rearm(op: Operation, untilMs: number, onEnd: () => void): void {
-		if (op.timer !== null) this.deps.clock.clearTimer(op.timer);
-		op.windowEndsMs = untilMs;
-		this.armWindow(op, onEnd);
 	}
 
 	private newId(): string {

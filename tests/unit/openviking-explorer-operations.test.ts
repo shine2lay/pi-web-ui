@@ -137,42 +137,6 @@ describe("explorer operations: delete rows", () => {
 		expect(t.notes.get(NOTE)?.content).toBe(BEFORE);
 	});
 
-	it("pending, undo asked -> undo_pending, no line; the window's end no longer deletes", async () => {
-		const t = setup();
-		const { operation_id } = await t.ops.requestDelete(target());
-		const untilMs = t.clock.now() + 60_000;
-		expect(t.ops.askUndo(operation_id, untilMs)).toBe("undo_pending");
-		expect(t.lines).toEqual([]);
-		t.clock.advance(EXPLORER_UNDO_WINDOW_MS);
-		await flush();
-		expect(t.ops.stateOf(operation_id)).toBe("undo_pending");
-		expect(t.calls.some((c) => c.startsWith("remove"))).toBe(false);
-	});
-
-	it("undo_pending, assertion verified -> cancelled, owner_undo applied + owner_delete cancelled", async () => {
-		const t = setup();
-		const { operation_id } = await t.ops.requestDelete(target());
-		t.ops.askUndo(operation_id, t.clock.now() + 60_000);
-		t.clock.advance(EXPLORER_UNDO_WINDOW_MS + 5_000);
-		expect(await t.ops.undo(operation_id)).toEqual({ operation_id, state: "cancelled" });
-		expect(t.outcomes()).toEqual(["owner_undo applied", "owner_delete cancelled"]);
-		expect(t.lines[0]).toMatchObject({ operation_id, undo_of: "delete", before_sha256: null, after_sha256: null });
-		expect(t.lines[1]).toMatchObject({ before_sha256: sha(BEFORE), after_sha256: sha(BEFORE) });
-		expect(t.clock.pendingTimers()).toBe(0);
-		expect(t.calls.some((c) => c.startsWith("remove"))).toBe(false);
-	});
-
-	it("undo_pending, challenge expires unused -> cancelled, owner_undo unconfirmed + owner_delete cancelled", async () => {
-		const t = setup();
-		const { operation_id } = await t.ops.requestDelete(target());
-		t.ops.askUndo(operation_id, t.clock.now() + 60_000);
-		t.clock.advance(60_000);
-		expect(t.ops.stateOf(operation_id)).toBe("cancelled");
-		expect(t.outcomes()).toEqual(["owner_undo unconfirmed", "owner_delete cancelled"]);
-		expect(t.calls.some((c) => c.startsWith("remove"))).toBe(false);
-		expect((await refusal(t.ops.undo(operation_id))).details).toEqual({ state: "cancelled" });
-	});
-
 	it("pending, server stops -> not_applied_restart, its line, never deleted later", async () => {
 		const t = setup();
 		const { operation_id } = await t.ops.requestDelete(target());
@@ -200,7 +164,7 @@ describe("explorer operations: delete rows", () => {
 		expect(t.outcomes()).toEqual(["owner_delete applied"]);
 	});
 
-	it("pending, undo without a confirmation ask -> cancelled, the timer is cleared", async () => {
+	it("pending, undo -> cancelled, the timer is cleared", async () => {
 		const t = setup();
 		const { operation_id } = await t.ops.requestDelete(target());
 		expect(t.clock.pendingTimers()).toBe(1);
@@ -272,17 +236,6 @@ describe("explorer operations: edit rows", () => {
 		expect(t.outcomes()).toEqual(["owner_edit applied"]);
 		const err = await refusal(t.ops.undo(res.operation_id));
 		expect([err.statusCode, err.code, err.details]).toEqual([410, "UNDO_WINDOW_CLOSED", { state: "closed" }]);
-	});
-
-	it("an edit's confirmation ask keeps its undo open until the challenge expires", async () => {
-		const t = setup();
-		const res = await t.ops.edit(target(), AFTER, t.openedAt());
-		if (!res.changed) throw new Error("expected a change");
-		expect(t.ops.askUndo(res.operation_id, t.clock.now() + 30_000)).toBe("edited");
-		t.clock.advance(EXPLORER_UNDO_WINDOW_MS + 1_000);
-		expect(t.ops.stateOf(res.operation_id)).toBe("edited");
-		await t.ops.undo(res.operation_id);
-		expect(t.ops.stateOf(res.operation_id)).toBe("undone");
 	});
 
 	it("same text -> changed:false, no operation, no write, no line", async () => {

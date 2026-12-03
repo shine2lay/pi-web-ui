@@ -66,7 +66,10 @@ export interface SpecialistEntry {
 	/** false: that place isn't there (shown empty); null: memory didn't say. */
 	readonly hasNotebook: boolean | null;
 	readonly hasMemories: boolean | null;
-	/** Notes kept under its own folder; null = not counted (never 0). */
+	/** Disjoint counts from the server's existing walk; null = not counted, never guessed. */
+	readonly memoriesCount: number | null;
+	readonly archiveCount: number | null;
+	/** Both buckets plus notebook presence; null if any operand is unknown. */
 	readonly noteCount: number | null;
 }
 
@@ -167,16 +170,7 @@ export interface ChangeRecord {
 }
 
 export type ExplorerErrorCode =
-	| "MEMORY_DOWN"
-	| "OWNER_ONLY"
-	/** The owner closed his passkey prompt for this change: nothing was written. */
-	| "NOT_CONFIRMED"
-	| "CHANGED_SINCE_OPENED"
-	| "LOCKED"
-	| "OUTSIDE_ROOTS"
-	| "NOT_FOUND"
-	| "UNDO_EXPIRED"
-	| "FAILED";
+	"MEMORY_DOWN" | "CHANGED_SINCE_OPENED" | "LOCKED" | "OUTSIDE_ROOTS" | "NOT_FOUND" | "UNDO_EXPIRED" | "FAILED";
 
 export class ExplorerApiError extends Error {
 	constructor(

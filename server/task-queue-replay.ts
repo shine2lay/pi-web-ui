@@ -179,6 +179,9 @@ function taskOf(raw: unknown): Task {
 		if (lead) t.askLead = lead;
 	}
 	if (status === "working" && typeof c.answered === "number" && c.answered > 0) t.mainAnswered = true;
+	if (typeof c.lastInterruption === "string" && c.lastInterruption.trim()) t.lastInterruption = c.lastInterruption;
+	if (typeof c.pendingContinuation === "string" && c.pendingContinuation.trim())
+		t.pendingContinuation = c.pendingContinuation;
 	const wait = rec(c.wait);
 	if (status === "waiting" && wait) {
 		const since = num(wait.since);
@@ -189,6 +192,7 @@ function taskOf(raw: unknown): Task {
 			since,
 			until: numOr(wait.until, since + DEFAULT_GIVE_UP_MS),
 			...(finite(wait.overAt) ? { overAt: wait.overAt } : {}),
+			...(typeof wait.interruption === "string" && wait.interruption.trim() ? { interruption: wait.interruption } : {}),
 			...(wait.failed !== undefined && wait.failed !== "" ? { failed: cap(String(wait.failed), NOTE_MAX) } : {}),
 		};
 	}

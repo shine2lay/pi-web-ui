@@ -37,17 +37,31 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { createAddonSessionServices as createAgentSessionServices } from "./addon-bundle-paths.js";
+import {
+	createAgentSessionRuntime,
+	createFencedSession,
+	SessionManager,
+	trackNativeManager,
+	withNativeOpen,
+	NativeRecoveryHeldError,
+	reloadNativeResources,
+	noteNativeInput,
+	withNativeLifecycle,
+} from "./lead-compaction-runtime.js";
+import type { LeadHostPorts } from "./lead-compaction-host.js";
+import { leadSettled, leadOpened, leadIdle } from "./lead-compaction-events.js";
+import type { Conversation } from "./conversation-state.js";
+export type { Conversation } from "./conversation-state.js";
+import { resolveCanonicalLeadHome } from "./lead-compaction-homes.js";
 import { basename, delimiter, dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
 	createAgentSessionFromServices,
-	createAgentSessionRuntime,
 	createBashToolDefinition,
 	createEditToolDefinition,
 	createLocalBashOperations,
 	createWriteToolDefinition,
 	getAgentDir,
-	SessionManager,
 	SettingsManager,
 	VERSION,
 	type AgentSession,
@@ -170,10 +184,8 @@ import { attachUsageLedger, recordUsageLedgerEntry } from "./usage-accounting-le
 import { carryOverToNewChat, freshChatModel, isWorkerConversation } from "./new-chat-model.js";
 import {
 	chatModelChoice,
-	chatThinkingChoice,
 	effectiveScopedChoice,
 	latestChatModelChoice,
-	latestThinkingChangeAt,
 	inModelChangeLane,
 	normalizeBulkScope,
 	parseThinkingLevel,
@@ -184,6 +196,8 @@ import {
 import { moveThinkingInMemory, moveThinkingInSettingsFile } from "./thinking-level-settings.js";
 import { defaultThinking, prepareLaunch, profileChoices, QueueLaunchRefused } from "./queue-profile.js";
 import { effortLevelDeps, handleEffortLevelMessage } from "./effort-level.js";
+import * as leadThinkingSettings from "./lead-thinking.js";
+import { restoreThinkingChoice, setStandardThinking } from "./chat-thinking-choice.js";
 import type { ThinkingAllChatsResult, UiTaskLaunch } from "./protocol.js";
 import {
 	checkAll as checkAllUpdates,
@@ -1799,7 +1813,7 @@ function contentFingerprint(m: AgentMessage): string {
  *  keeps it for the whole chat and builds the display form only of what it sends (fullAt).
  *  Valid while the message list is the same array with the same length and last message: pi appends in
  *  place, and a retry removes the failed reply before appending the new one. */
-interface ChatIndex {
+export interface ChatIndex {
 	src: readonly AgentMessage[];
 	len: number;
 	last: AgentMessage | undefined;
@@ -2052,7 +2066,7 @@ function snapshotWindowStartOf(conv: Conversation, idx: ChatIndex): number {
 /** acp-fold: the shown messages before the chat's newest fold, as the window showed them before any fold
  *  (folds took them out of pi's working list; the chat file keeps them). Same fields as ChatIndex, so
  *  fullAt builds their display form and the picture endpoint finds their pictures. */
-interface FoldedHistory {
+export interface FoldedHistory {
 	foldId: string;
 	raw: AgentMessage[];
 	keys: string[];
@@ -2137,215 +2151,6 @@ export { workspacePath };
 // ---------------------------------------------------------------------------
 // Per-client persisted UI state (<dataDir>/client-state.json)
 // ---------------------------------------------------------------------------
-
-/**
- * One open conversation (chat thread) of a client. Each conversation owns its
- * OWN AgentSessionRuntime, so starting a new chat or switching between chats
- * never interrupts another conversation's in-flight run.
- *
- * One process-owned conversation runtime, shared by all subscribing windows.
- */
-export interface Conversation {
-	id: string;
-	/** Display title: first user prompt (truncated) or the default. */
-	title: string;
-	/** 这是子代理对话（左栏带「子代理」徽标；inMemory session，不进历史/resume）。 */
-	isSubagent: boolean;
-	/** 派发它的父对话 id（Running 面板嵌套用；顶层子代理为空）。 */
-	parentId?: string;
-	/** 子代理类型/角色展示名（explore/implement/review…）。 */
-	subagentType?: string;
-	/** 派发子代理时的原始 prompt（快照 SubagentSnapshot.prompt 的来源，按
-	 *  SUBAGENT_PROMPT_SNAPSHOT_CAP 截断后下发，避免 list  payload 被长 prompt 撑大）。 */
-	subagentPrompt?: string;
-	/** 子代理模板带非空扩展白名单时为 true：插件/MCP 工具不进该会话（工厂期不注
-	 *  册、refreshPluginTools 不补），与 skills/extensionsOverride 的白名单语义对齐。 */
-	subagentBarsPluginTools?: boolean;
-	/** 子代理派发时套用的模板快照（runtime factory 的 apply 参数）。forceReset
-	 *  重建 runtime 时必须原样复用 —— 否则被看门狗强杀的子代理重建后会回落主
-	 *  会话的 system prompt/技能/扩展白名单（模板形同虚设）。 */
-	subagentTemplate?: SubagentTemplate;
-	/** 子代理最近一次运行报错的文本（快照 error 字段的只读缓存位），消息内容不变 /
-	 *  会话重建时保留，避免重复向主对话发 notice（subagentErrorNotified 是去重键）。 */
-	subagentError?: string;
-	/** 已就当前 subagentError 向主对话发过 notice 的错误文本（去重；文本变化时重置）。 */
-	subagentErrorNotified?: string;
-	/** 同行协作交接给的目标子代理 convId 列表（该子代理交接给谁）。 */
-	peerHandoffTo?: string[];
-	/** 同行协作接收自的来源子代理 convId 列表（谁交接给该子代理）。 */
-	peerHandoffFrom?: string[];
-	runtime: AgentSessionRuntime;
-	session: AgentSession;
-	cwd: string;
-	createdAt: number;
-	/** 触碰 sidecar 节流：上次写入时的消息条数（条数没涨就不写，不在热路径）。 */
-	touchSidecarCount?: number;
-	/** 真正的「后台运行 / 被保留」标记：被换到后台且仍在跑（或有保留态）时置位，
-	 *  再次打开并离开（未继续对话）时清除（并释放 runtime）。
-	 *  它在左栏「运行的对话」里的可见性还额外包括「当前对话 + 已经有内容」——
-	 *  见 shownInRunningList（#140），那是纯展示口径，不改这个标记的语义。 */
-	listed: boolean;
-	/** A prompt was sent while this conversation was active (cleared whenever
-	 *  it becomes active). A listed conversation that is displaced while idle
-	 *  with this still false counts as "opened but not continued" and is
-	 *  dismissed from the list. */
-	promptedSinceActive: boolean;
-	/** Last time this conversation became active — set_cwd picks the target
-	 *  project's most recently active conversation. */
-	lastActiveAt: number;
-	/** Last time ANY SDK event arrived for this conversation — drives the
-	 *  model-stall watchdog (#7): a run that produces no events at all for
-	 *  STALL_NOTIFY_MS is probably a half-open API connection. */
-	lastSdkEventAt: number;
-	/** Agent 预设 id（standard/minimal/code/reader/ask；默认 standard）。 */
-	agentPreset?: string;
-	/** 预设已锁定（首轮用户发言后；空白会话可切换）。 */
-	presetLocked?: boolean;
-	/** 权限预设值（read-only/workspace-write-never/danger-full-access）。 */
-	permissionPreset?: string;
-	/** queue-lanes: the queue's pseudo client opened it (a task chat, or a chat opened for a queue
-	 *  command). When that client moves on, only such chats are let go, never a user's chat. */
-	openedByQueue?: boolean;
-	/** 临时会话（inMemory，不落盘、不进历史、不占持久会话名额）。 */
-	isEphemeral?: boolean;
-	/** 本对话的审批放行策略（仅内存，不落盘）：allowAll = 「本对话全部允许」，
-	 *  categories = 「允许同类」记住的规则档位。放在对话对象上而非 ClientSession：
-	 *  手动过户搬的就是对话本体，策略跟着走；重启/新对话即恢复询问。 */
-	approvalPolicy?: ApprovalPolicy;
-	/** 派生源信息（若本会话是从另一会话的消息派生而来）。 */
-	forkFrom?: {
-		conversationId: string;
-		messageId?: string;
-		title?: string;
-	};
-	/** Set once the stall notice has been sent for the current silent period;
-	 *  cleared on every SDK event and on each new prompt. */
-	stallNoticed: boolean;
-	/** Independent goal/review state for this conversation. */
-	goal: GoalStatus;
-	goalGeneration: number;
-	goalReviewGeneration: number;
-	/** Wizard execution is per conversation; dialog transport itself remains
-	 * client-wide because the browser can display one dialog at a time. */
-	wizardRunning: boolean;
-	/** Session event subscription — events are routed to THIS conversation. */
-	unsubscribe?: () => void;
-	/** Monotonic sequence for message_delta/tool_delta pushes of this conversation —
-	 *  a gap on the client triggers a get_state resync. */
-	deltaSeq: number;
-	/** PTYs belong to the conversation, not the browser socket or client. */
-	terminals: TerminalManager;
-	// Per-conversation serialization caches. Message ids derive from
-	// (role, timestamp); two conversations can produce identical pairs, so
-	// these must never be shared across conversations.
-	msgIds: Map<string, number>;
-	nextMsgId: number;
-	uiMessageCache: Map<string, UiMessage>;
-	lastMessagesSig: string;
-	lastMessagesArray: UiMessage[];
-	/** lazy-images: shown messages with their ids (see ChatIndex); display forms only for what is sent. */
-	chatIndex?: ChatIndex;
-	/** TL;DR 行的缓存（tldr-panel，见 ClientSession.tldrOf）：key = 会话 + 叶子，树没动就不重扫分支；
-	 *  sig = 行 id 串，行没变就沿用同一个数组引用（emitSnapshotNow 靠引用判断要不要随 delta 重发）。 */
-	tldrCache?: { key: string; sig: string; lines: UiTldrLine[] };
-	/** identities: the chat's identity on its branch (see ClientSession.identityOf): the last `identity`
-	 *  entry on the branch up to leafId (null = cleared, undefined = none written). A new leaf that grew from
-	 *  leafId only needs the entries after it. */
-	identityCache?: { sessionId: string; leafId: string | null; onBranch: string | null | undefined };
-	/** 任务队列的缓存（queue-panel，见 ClientSession.taskQueueOf）：同 tldrCache。key 还带「装没装 pi-queue」，
-	 *  sig = 整份 JSON，队列没变就沿用同一个对象。 */
-	taskQueueCache?: { key: string; sig: string; queue: UiTaskQueue };
-	/** telegram-answers: what was last sent into this chat and when (ClientSession.prompt), so a stuck
-	 *  queued task answered by typing in the chat can say what the answer was. */
-	lastPrompt?: { text: string; at: number };
-	/** Actual queued prompt TEXTS (steer = 插队, followUp = 排队) — the UI
-	 *  renders them as pending bubbles in the real message list. */
-	queueSteering: string[];
-	queueFollowUp: string[];
-	/** tool_execution_start timestamps keyed by toolCallId — lets tool_status
-	 *  report how long a tool actually ran (vs. waiting on the model). */
-	toolStartTimes: Map<string, number>;
-	/** LLM 瞬时报错自动重试进行中（agent_end willRetry 占位 → auto_retry_start
-	 *  填实 → auto_retry_end 清除）。置位期间快照隐藏末尾的 stopReason=error
-	 *  assistant 消息（重试成功则用户永远看不到，耗尽才永久标红），前端改显
-	 *  温和的「正在重试」条，而非一闪而过的红色报错。 */
-	retryState?: { attempt: number; maxAttempts: number; delayMs: number; errorMessage: string } | null;
-	/** fast-mode: retryState is the placeholder for a refused fast reply being retried at normal
-	 *  speed (cleared by its reply, or at agent_settled if the retry never started). */
-	fastRetrying?: boolean;
-	/** AI 主动调 compact_context 登记的压缩请求（agent_settled 结算时执行）。 */
-	pendingCompaction?: PendingCompaction | null;
-	/** 上下文压缩进行中（compaction_start 已到、compaction_end 未到）。置位期间
-	 *  快照携带 compaction 字段，前端在消息区常驻「压缩中…」进度条（toast 会
-	 *  自动消失，而摘要 LLM 调用可能持续数十秒）；结束/失败/取消时清除。 */
-	compactionState?: { reason: string; startedAt: number } | null;
-	/** 最近一次压缩成功的 estimatedTokensAfter（SDK 自算的压缩后上下文大小）。
-	 *  压缩后 SDK getContextUsage() 故意报 null（压缩前的 usage 不可信），
-	 *  下轮模型响应前快照用此值回填；开始下一次压缩时清掉。 */
-	lastCompactionTokens?: number | null;
-	/** acp-fold: the compaction now running started without the window being told yet; the progress bar
-	 *  and the pending marker come after FOLD_QUIET_MS, so a billion-context-pi fold (well under a second)
-	 *  shows nothing and writes nothing. */
-	compactionShowTimer?: ReturnType<typeof setTimeout> | null;
-	/** acp-fold: the pending marker of the running compaction was written (clearCompactionPending has a
-	 *  line to close). */
-	compactionMarked?: boolean;
-	/** acp-fold: the messages before the newest fold, for the window's "Show older messages". */
-	foldedHistory?: FoldedHistory | null;
-	/** 下一轮 agent_start 消费的用户任务文本（prompt() 暂存，轨迹插件的 run_start 用；
-	 *  steer/内部续跑无暂存时为空，由插件回退为「继续执行」）。 */
-	pendingTask?: string;
-	/** telegram-coo: what the next run was started by (texts pi took before it starts; agent_start takes them). */
-	turnPending?: RoleTurnRecord;
-	/** telegram-coo: the running run's causes, send ids, last text and error (handed over when it settles). */
-	turnRecord?: RoleTurnRecord;
-	/** owner-input-time.ts: when the owner last wrote here (ms), by admission's clock. */
-	ownerLastWroteAt?: number;
-	/** quiet-turns: its last run was one another agent began (no "done" cue, no green light). */
-	lastRunQuiet?: boolean;
-	/** tool_call watchdog timers keyed by toolCallId — a tool that runs past
-	 *  TOOL_WATCHDOG_TIMEOUT_MS gets the session aborted instead of hanging
-	 *  the conversation forever (the SDK bash tool has no default timeout). */
-	toolWatchdogs: Map<string, ReturnType<typeof setTimeout>>;
-	/** #280：转录链悬空标记——forceReset 后修复没落盘（文件被删/只读）时置位，
-	 *  后续 prompt 响亮拒绝而不是静默黑洞；修复成功即清除。 */
-	transcriptBlocked?: boolean;
-	/** 工作区版本影子快照记录（Dual-State Rollback：时间戳/entryId -> snapshotRef）。 */
-	workspaceSnapshots: Array<{ entryId?: string; timestamp: number; snapshotRef: string }>;
-	/** 当前正在启动中（读取附件、视觉桥、快照准备等）的 prompt 取消控制器 */
-	activePromptAc?: AbortController;
-	/** 最近一次 LLM 响应定稿时的 Base Tokens（生效提示词 + 工具 Schema 占用）。
-	 *  用于在对话中途切换预设或开关工具时计算上下文增量补偿。 */
-	lastTurnBaseTokens?: number;
-	/** per-chat-dialogs：这条对话的扩展弹窗（select/confirm/input）在等回答的，最早的在前。
-	 *  只在看着这条对话的窗口里显示（快照的 UiState.dialog），左栏挂「?」。 */
-	dialogs: ChatDialogs;
-	/** rewind-to-here：「回到这里」进行中（navigateTree + 摘要 LLM 调用）。见 UiState.rewinding。 */
-	rewinding?: { startedAt: number } | null;
-	/** rewind-to-here：上一次请求因为对话太大被拒。见 UiState.tooBig。 */
-	tooBig?: UiTooBig | null;
-	/** rewind-to-here：回退进行中时是一个回退结束就 resolve 的 promise（这期间发来的话等它）。 */
-	rewindDone?: Promise<void>;
-	/** optimistic-send: resolves when the latest prompt sent to this chat has been admitted by the SDK
-	 *  (its message started, got queued, or was refused). The next prompt waits for it, so two quick
-	 *  sends can't both take the "not streaming" path while the first one is still in the add-ons'
-	 *  "before the AI starts" step (the second used to fail with "Agent is already processing"). */
-	promptAdmission?: Promise<void>;
-	/** optimistic-send: messages on their way into this chat (from prompt() until pi takes them in or
-	 *  refuses them; takePromptAdmission counts). Such a chat is busy: the add-ons' "before the AI
-	 *  starts" step can take seconds, and a chat closed during it would lose the message. */
-	sendsInFlight?: number;
-	/** Serialized model changes (picker, cycle, All chats, restores): one writer per chat. */
-	modelChangeTail?: Promise<unknown>;
-	modelPinned?: boolean;
-	/** optimistic-send: the receipt of the prompt whose user message is about to start a run. The
-	 *  next user message_end of this chat is that message: its snapshot goes out, then this ack. */
-	ackOnUserMessage?: PromptReceipt;
-	/** Wave 3.4: active DurableSessionHandle when running on DurableSessionPort. */
-	durableHandle?: DurableSessionHandle;
-	/** Wave 3.4: active DurableSessionPort when running on DurableSessionPort. */
-	durablePort?: DurableSessionPort;
-}
 
 /** 轨迹事件 payload 封顶（可直接广播/持久化，不撑爆 storage.json）。 */
 const RUN_TASK_CAP = 500;
@@ -3043,7 +2848,7 @@ interface DurableCustomEntryInput {
 	display?: boolean;
 }
 
-interface DurableSessionHandle {
+export interface DurableSessionHandle {
 	readonly sessionKey: string;
 	readonly sessionId: string;
 	readonly cwd: string;
@@ -4136,6 +3941,66 @@ export class ClientSession {
 	}
 	/** 所有客户端共用的一份对话表（见上）。 */
 	private static readonly sharedConvs = new Map<string, Conversation>();
+	/** H-owned native lifecycle bridge. Creating ports does not schedule or activate compaction. */
+	static leadCompactionPorts(
+		acknowledge: LeadHostPorts["acknowledge"],
+		coldApply: LeadHostPorts["coldApply"],
+		verifySource: LeadHostPorts["verifySource"],
+	): LeadHostPorts {
+		const find = (session: AgentSession) => [...ClientSession.sharedConvs.values()].find((c) => c.session === session);
+		return {
+			resolveHome: resolveCanonicalLeadHome,
+			acknowledge,
+			coldApply,
+			verifySource,
+			busy: (session) => {
+				const conv = find(session);
+				return (
+					!conv ||
+					!!conv.sendsInFlight ||
+					conv.dialogs.size > 0 ||
+					conv.toolStartTimes.size > 0 ||
+					conv.terminals.countBlockingLive() > 0 ||
+					conv.queueSteering.length > 0 ||
+					conv.queueFollowUp.length > 0 ||
+					promptStartPending(session) ||
+					session.isRetrying ||
+					session.isBashRunning ||
+					session.hasPendingBashMessages
+				);
+			},
+			invalidate: (session) => {
+				invalidateSessionStats(session);
+				const conv = find(session);
+				if (!conv) throw new Error("native-owner-unavailable");
+				conv.uiMessageCache.clear();
+				conv.msgIds.clear();
+				conv.nextMsgId = 1;
+				conv.chatIndex = undefined;
+				conv.lastMessagesSig = "";
+				conv.lastMessagesArray = [];
+				conv.tldrCache = undefined;
+				conv.identityCache = undefined;
+				conv.taskQueueCache = undefined;
+				for (const client of ClientSession.liveSessions) client.scheduleSnapshot();
+			},
+			reconstruct: async (source, previous) => {
+				const conv = find(previous);
+				const client = [...ClientSession.liveSessions].find((c) => c.convs.get(conv?.id ?? "") === conv);
+				if (!conv || !client) throw new Error("native-owner-unavailable");
+				// Reconstruct from the journal through public APIs, without a model run or switch hooks.
+				// The old owner was admitted idle; all new inputs are held in nativeLeadAdmission.
+				previous.dispose();
+				const runtime = await createAgentSessionRuntime(
+					client.makeRuntimeFactory(conv.terminals, conv.subagentTemplate, conv.id, previous.model, conv.agentPreset),
+					{ cwd: conv.cwd, agentDir: client.agentDir, sessionManager: SessionManager.open(source) },
+				);
+				conv.runtime = runtime;
+				await client.bindSession(conv);
+				return conv.session;
+			},
+		};
+	}
 	/** One persisted-session opener across browser, scheduler and participant clients.
 	 *  open-chain (Ops #641): each job is labelled, logged past a minute and bounded (server/open-chain.ts). */
 	static openChainTiming: OpenChainTiming = OPEN_CHAIN_TIMING;
@@ -6034,7 +5899,7 @@ export class ClientSession {
 		initialModel?: Parameters<AgentSession["setModel"]>[0],
 		targetPreset?: string,
 	): CreateAgentSessionRuntimeFactory {
-		return async ({ cwd: effectiveCwd, sessionManager }) => {
+		const create: CreateAgentSessionRuntimeFactory = async ({ cwd: effectiveCwd, sessionManager }) => {
 			const specialistBus = createEventBus();
 			const services = await createAgentSessionServices({
 				cwd: effectiveCwd,
@@ -6244,6 +6109,8 @@ export class ClientSession {
 				}
 			}
 
+			// Proven before SDK initialization, never inferred from an empty/blank reopened chat.
+			const thinkingUninitialized = sessionManager.getEntries().length === 0;
 			const created = await createAgentSessionFromServices({
 				services,
 				sessionManager,
@@ -6455,6 +6322,7 @@ export class ClientSession {
 			});
 			// 桥接工具归属锚点：SDK 会话对象在本 runtime 生命周期内稳定，过户只搬对话
 			// 不改它（见 ClientSession.findConversationHome）。
+			if (thinkingUninitialized) leadThinkingSettings.rememberLeadThinkingInitialization(created.session);
 			bridgeAnchor.session = created.session;
 			installSpecialistRawGuard(created.session);
 			this.sessionPluginMeta.set(created.session, { ownerId, cwd: effectiveCwd });
@@ -6475,6 +6343,7 @@ export class ClientSession {
 				diagnostics: services.diagnostics,
 			};
 		};
+		return (options) => createFencedSession(options.sessionManager, () => create(options));
 	}
 
 	/** Create independent goal state for one conversation. Preferences are
@@ -8082,6 +7951,7 @@ export class ClientSession {
 			console.warn(`[thinking-all-chats] ${conv.id}: level kept, ${(err as Error).message}`);
 		}
 		await this.restoreChatModelChoice(conv);
+		leadThinkingSettings.initializeLeadThinking(conv.session);
 	}
 
 	/** Poll extension widgets so TUI-only overlays (e.g. rpiv-todo) stay live.
@@ -8990,13 +8860,12 @@ export class ClientSession {
 					conv.pendingCompaction = null;
 					void this.executePendingCompaction(conv, pending);
 				}
-				// done-any-chat：这一刻 session.isStreaming 才变回 false（agent_end 时还在收尾：
-				// 排队的追问、自动压缩都算这一轮）。以前没人在这时推列表，「在跑」要等 agent_end
-				// 之后 800ms 那次刷新碰运气（收尾慢就还显示在跑），而且只推给订阅方。
-				// 同步 v0.96.1：上游自己加了这个 case，这行并进来；两个同名 case 时后一个永远不跑。
+				// done-any-chat: settled (not agent_end) includes queued follow-ups and compaction.
+				// Publish immediately to all windows, rather than waiting for the 800ms refresh.
 				ClientSession.emitConversationsToAll();
 				// telegram-coo: the run is over: a role's home chat hands its reply to the plugins that listen.
 				this.settleTurnRecord(conv);
+				leadSettled(conv.session.sessionId);
 				break;
 			}
 			case "entry_appended": {
@@ -11915,7 +11784,7 @@ export class ClientSession {
 		// 技能名录段/终端引导是按 run 组装的提示词：重载 resourceLoader 让新预设
 		// 即时生效（只有空白会话能切到这里，无历史可丢）。
 		try {
-			await conv.session.resourceLoader.reload();
+			await reloadNativeResources(conv.session);
 		} catch {
 			// loader 未就绪——首轮 run 组装时自然读到新预设。
 		}
@@ -12318,6 +12187,7 @@ export class ClientSession {
 		// or still being handled, so it can never land twice.
 		const receipt = promptIds.begin(id, conv.id, (msg) => this.emit(this.withAckRev(msg)));
 		if (!receipt) return;
+		noteNativeInput(conv.session);
 		// optimistic-send: this message's place in the chat's line, taken before any await so the
 		// places follow the order the messages came in (see takePromptAdmission).
 		const flow: PromptFlow = {
@@ -13256,6 +13126,10 @@ export class ClientSession {
 
 	/** Interrupt a run: abort, with a force-reset fallback on timeout. */
 	private async interruptRun(conv: Conversation, reason: string): Promise<void> {
+		return withNativeLifecycle(conv.session, () => ClientSession.prototype.interruptOwnedRun.call(this, conv, reason));
+	}
+
+	private async interruptOwnedRun(conv: Conversation, reason: string): Promise<void> {
 		if (!this.conversationStreaming(conv) && conv.session.isIdle) {
 			return;
 		}
@@ -13310,6 +13184,12 @@ export class ClientSession {
 	 *  persisted session. The conversation record itself is kept (same id,
 	 *  same cwd, same serialization caches), so the UI stays attached. */
 	private async forceResetConversation(conv: Conversation, reason: string): Promise<void> {
+		return withNativeLifecycle(conv.session, () =>
+			ClientSession.prototype.forceResetOwnedConversation.call(this, conv, reason),
+		);
+	}
+
+	private async forceResetOwnedConversation(conv: Conversation, reason: string): Promise<void> {
 		// #280：先记下本次对话自己的会话文件——重建必须回到同一个文件，
 		// 不能用 continueRecent(cwd) 按 mtime 取「最近」（同 cwd 多会话时会接错文件）。
 		const ownFile = (() => {
@@ -13632,7 +13512,7 @@ export class ClientSession {
 				// 显式预设与默认不一致：工厂组装提示词时用的是默认视图，重载一次对齐
 				// （技能名录/终端引导；此时 conv 已进 map，override 能读到归属预设）。
 				try {
-					await conv.session.resourceLoader.reload();
+					await reloadNativeResources(conv.session);
 				} catch {
 					// loader 未就绪——首轮 run 组装时自然对齐。
 				}
@@ -14380,12 +14260,12 @@ export class ClientSession {
 		void this.listCommands();
 	}
 
-	/** Switch the ACTIVE conversation without interrupting any other chat. */
 	/** switch-loading：切换回执。成功回执必须在 flushSnapshot() **之后**发 —— 客户端收到它
 	 *  就撤掉「正在打开…」，那时新对话的内容必须已经在路上（flushSnapshot 同步 emit，
 	 *  同一条 socket 保序，所以「先快照后回执」在这里就是调用顺序）。 */
 	private emitSwitchDone(target: SwitchTarget): void {
 		this.emit({ type: "switch_done", target });
+		leadOpened(this.activeSessionId());
 	}
 
 	private emitSwitchFailed(target: SwitchTarget, text: string, textEn: string): void {
@@ -14841,9 +14721,9 @@ export class ClientSession {
 			if (!r || r.row < 0) return false;
 			const s = this.stateStore.getSettings(this.clientId);
 			return quietUnder(r, {
-				queueWakes: s.quietQueueWakes === true,
-				stallPokes: s.quietStallPokes === true,
-				scheduledWakes: s.quietScheduledWakes === true,
+				queueWakes: s.quietQueueWakes !== false,
+				stallPokes: s.quietStallPokes !== false,
+				scheduledWakes: s.quietScheduledWakes !== false,
 			});
 		} catch {
 			return false;
@@ -16003,6 +15883,21 @@ export class ClientSession {
 	}
 
 	private async switchSessionNow(path: string, validate?: (sm: SessionManager) => void): Promise<void> {
+		try {
+			return await withNativeOpen(path.startsWith("durable://") ? path : resolve(path), () =>
+				ClientSession.prototype.switchSessionOwned.call(this, path, validate),
+			);
+		} catch (err) {
+			// A held lead home must end the page's loading state and say why, not hang (found by the
+			// installed-wiring test's planted fault). The hold itself stays: nothing opens around it.
+			if (!(err instanceof NativeRecoveryHeldError)) throw err;
+			console.error(`[lead-compaction] home open held: ${err.code}`);
+			const text = `This lead chat is held while its context recovery is repaired (${err.code}). Nothing was lost; Ops can restore it.`;
+			this.emitSwitchFailed({ kind: "session", path }, text, text);
+		}
+	}
+
+	private async switchSessionOwned(path: string, validate?: (sm: SessionManager) => void): Promise<void> {
 		// switch-loading：target 用客户端发来的原始 path（不是 resolve 后的），客户端才能对上。
 		const target: SwitchTarget = { kind: "session", path };
 		if (this.quiesceBlocked()) {
@@ -16159,7 +16054,7 @@ export class ClientSession {
 			// is) falls back to the SDK's own load. Either way the scan no longer holds the entries.
 			const handedOver = fastOpen && scan ? openScannedSession(scan) : null;
 			if (scan) scan.entries = [];
-			const sessionManager = handedOver ?? SessionManager.open(targetPath);
+			const sessionManager = handedOver ? trackNativeManager(handedOver) : SessionManager.open(targetPath);
 			validate?.(sessionManager);
 			const targetCwd = sessionManager.getCwd();
 			if (validate) {
@@ -17838,24 +17733,7 @@ export class ClientSession {
 	/** At every open: a chat older than the latest applicable thinking move goes to its
 	 * `to`. A chat born later, or set again after the move, keeps its level. */
 	private async restoreChatThinkingChoice(conv: Conversation): Promise<boolean> {
-		return inModelChangeLane(conv, async () => {
-			const isWorker = isWorkerConversation(conv);
-			const press =
-				this.stateStore.getEffectiveChatsThinking?.(isWorker) ??
-				effectiveScopedChoice(
-					this.stateStore.getAllChatsThinking("all"),
-					this.stateStore.getAllChatsThinking(isWorker ? "workers" : "leads"),
-				);
-			const level = chatThinkingChoice(
-				press,
-				this.chatCreatedAt(conv),
-				conv.session.thinkingLevel,
-				latestThinkingChangeAt(conv.session.sessionManager.getBranch()),
-			);
-			if (!level) return false;
-			conv.session.setThinkingLevel(level, { persist: false });
-			return conv.session.thinkingLevel === level;
-		});
+		return restoreThinkingChoice(conv, this.stateStore, this.chatCreatedAt(conv));
 	}
 
 	/** Bulk-switch thinking/effort level across chats in `scope` ('all' | 'leads' | 'workers').
@@ -18051,15 +17929,19 @@ export class ClientSession {
 			throw new Error(`Failed to switch model (${modelId}); still on ${curId} — check the model ID and provider key`);
 	}
 
+	/** Isolated lead effort control: no model, shared settings or transcript mutation. */
+	leadThinkingControl(msg: leadThinkingSettings.LeadThinkingRequest): void {
+		this.emit(leadThinkingSettings.leadThinkingControl(msg));
+	}
+
+	refreshThinkingSession(session: AgentSession): void {
+		for (const conv of this.convs.values()) if (conv.session === session) this.refreshChatViewers(conv);
+	}
+
 	/** Set the thinking level for future turns. */
 	setThinking(level: string): void {
 		try {
-			const thinkingLevel = level as Parameters<AgentSession["setThinkingLevel"]>[0];
-			this.session.setThinkingLevel(thinkingLevel, { persist: true });
-			const cur = this.session.model;
-			if (cur) {
-				this.session.settingsManager.setModelThinkingLevel(cur.provider, cur.id, thinkingLevel);
-			}
+			setStandardThinking(this.session, level);
 		} catch (err) {
 			this.emit({
 				type: "notice",
@@ -18418,7 +18300,7 @@ export class AgentService {
 		// role-messages: the store is read now (message_role works at once); delivery starts with
 		// startRoleMessages, once the restart's carry-on is done.
 		this.roleMessages = new RoleMessages(join(this.stateStore.dataDir, "role-messages.json"), {
-			retentionPins: () => inboxHomeService?.retentionPins() ?? new Set(),
+			retentionPins: () => InboxHomeHost.retentionPinsFor(join(this.stateStore.dataDir, "role-inbox-ledger.jsonl")),
 			orderWaiting: (rows) => inboxHomeService?.orderWaiting(rows) ?? Promise.resolve(rows),
 			roles: () => identityRegistry().identities,
 			chatState: (file) => this.queueChatState(file).state,
@@ -19035,7 +18917,6 @@ export class AgentService {
 	/** index.ts: a run recorded changes (the Roles page follows them). */
 	onRolesConfigChanged: (() => void) | null = null;
 
-	/** chat-slots (Ops #266): stops the blank-chat sweep (disposeAll). */
 	private stopBlankChatSweep: (() => void) | null = null;
 
 	/** chat-slots: index.ts starts it after the restart's carry-on. Every minute, closes the blank chats no
@@ -19048,6 +18929,7 @@ export class AgentService {
 			if (this.quiesced) return;
 			try {
 				ClientSession.sweepBlankChats(sweep);
+				leadIdle();
 			} catch (err) {
 				console.error(`[chat-slots] the blank-chat sweep failed: ${(err as Error).message}`);
 			}
@@ -19713,7 +19595,17 @@ export class AgentService {
 		});
 		ClientSession.admitQuestionAnswer = questions.admitOwnerAnswer;
 		ClientSession.observeUnboundOwnerAnswer = questions.observeUnboundOwnerAnswer;
+		leadThinkingSettings.configureLeadThinking({
+			file: join(this.stateStore.dataDir, "lead-thinking.json"),
+			homes: () => identityRegistry().identities,
+			session: (file) => this.queueSessionFor(file),
+			changed: (session) => {
+				for (const client of this.clients.values()) client.refreshThinkingSession(session);
+			},
+		});
 		this.uninstallQueueHost = installQueueHost({
+			leadThinking: leadThinkingSettings.leadThinking,
+			applyLeadThinking: leadThinkingSettings.applyLeadThinking,
 			validateRawToolInvocation,
 			commitQuestion: questions.commits.commitQuestion,
 			consumeQuestionCommit: questions.commits.consumeQuestionCommit,

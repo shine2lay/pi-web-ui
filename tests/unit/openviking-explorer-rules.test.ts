@@ -2,14 +2,15 @@
  * Backend #161: the Memory Explorer seam's pure rules (spec-explorer.md, architecture #541), green before either
  * build slice starts: the 17 roots (R-EXPLORER-ROOTS-1), the uri rule (R-EXPLORER-URI-1), the setup-file lock
  * (G8), the Kind table, operation ids, mod_time handling, the exact-search escape, the refusal statuses and the
- * fail-closed owner gate (OI-1).
+ * address check (explorer-address.ts).
  */
 import type { Request } from "express";
 import { describe, expect, it } from "vitest";
 import {
-	assertOwner,
-	assertOwnerWrite,
+	assertExplorerRead,
+	assertExplorerWrite,
 	escapeRegex,
+	explorerAddressAllowed,
 	explorerKindOf,
 	explorerRefusal,
 	explorerRootHeaders,
@@ -22,8 +23,6 @@ import {
 	OpenVikingDashboardError,
 	operationIdOf,
 	OPERATION_ID_RE,
-	ownerAddressAllowed,
-	ownerCheckMissing,
 	parseExplorerUri,
 	sameModTime,
 } from "../../server/openviking/index.js";
@@ -205,7 +204,7 @@ describe("refusals", () => {
 	it("cover every spec code with its status", () => {
 		expect(OPENVIKING_EXPLORER_REFUSAL_CODES).toHaveLength(21);
 		expect(OPENVIKING_EXPLORER_REFUSAL_STATUS).toMatchObject({
-			OWNER_ONLY: 403,
+			ORIGIN_REFUSED: 403,
 			SETUP_FILE_LOCKED: 403,
 			CONTENT_TOO_LARGE: 413,
 			NOTE_CHANGED: 409,
@@ -231,24 +230,16 @@ describe("refusals", () => {
 	});
 });
 
-describe("owner gate (OI-1)", () => {
+describe("explorer address check (rm-638da86a; no owner lock since Ops #1236)", () => {
 	const at = (host: string | undefined, origin?: string) => ({ headers: { host, origin } }) as unknown as Request;
-	const req = at("127.0.0.1:8787");
-	const write = { method: "POST", operation_id: "op-1-00000000" } as const;
-	const ownerOnly = { code: "OWNER_ONLY", statusCode: 403 };
-
-	it("fails closed with no owner check wired: every read and every write refused", async () => {
-		expect(ownerCheckMissing(req, { kind: "read" })).toBe(false);
-		expect(refusalOf(() => assertOwner(ownerCheckMissing, req))).toEqual({ code: "OWNER_ONLY", status: 403 });
-		await expect(assertOwnerWrite(ownerCheckMissing, req, write)).rejects.toMatchObject(ownerOnly);
-	});
 
 	it("a Host or Origin whose host ends in a dot (raw or percent-encoded), or that does not parse, is refused", () => {
 		for (const ok of [
 			at("pi.wai2shine.com"),
 			at("spark.tailbb5055.ts.net:8787", "https://spark.tailbb5055.ts.net:8787"),
 		]) {
-			expect(ownerAddressAllowed(ok)).toBe(true);
+			expect(explorerAddressAllowed(ok)).toBe(true);
+			expect(() => assertExplorerRead(ok)).not.toThrow();
 		}
 		for (const bad of [
 			at("pi.wai2shine.com."),
@@ -261,35 +252,28 @@ describe("owner gate (OI-1)", () => {
 			at("pi.wai2shine.com", "https://pi.wai2shine.com%2e"),
 			at("pi.wai2shine.com", "null"),
 		]) {
-			expect(ownerAddressAllowed(bad)).toBe(false);
-			expect(refusalOf(() => assertOwner(() => true, bad))).toEqual({ code: "OWNER_ONLY", status: 403 });
+			expect(explorerAddressAllowed(bad)).toBe(false);
+			expect(refusalOf(() => assertExplorerRead(bad))).toEqual({ code: "ORIGIN_REFUSED", status: 403 });
+			expect(refusalOf(() => assertExplorerWrite(bad))).toEqual({ code: "ORIGIN_REFUSED", status: 403 });
 		}
 	});
 
-	it("a refused address never asks the gate, read or write", async () => {
-		const asked: string[] = [];
-		const gate = (_r: Request, access: { kind: string }) => {
-			asked.push(access.kind);
-			return true;
-		};
-		const dotted = at("pi.wai2shine.com.");
-		expect(refusalOf(() => assertOwner(gate, dotted))).toEqual({ code: "OWNER_ONLY", status: 403 });
-		await expect(assertOwnerWrite(gate, dotted, write)).rejects.toMatchObject(ownerOnly);
-		expect(asked).toEqual([]);
-	});
-
-	it("passes a request the injected gate allows", async () => {
-		expect(() => assertOwner(() => true, req)).not.toThrow();
-		await expect(assertOwnerWrite(() => true, req, write)).resolves.toBeUndefined();
-		await expect(assertOwnerWrite(async () => true, req, write)).resolves.toBeUndefined();
-	});
-
-	it("a read is answered synchronously: a promise, even of true, refuses it; a gate that throws refuses a write", async () => {
-		expect(refusalOf(() => assertOwner(async () => true, req))).toEqual({ code: "OWNER_ONLY", status: 403 });
-		const throws = () => {
-			throw new Error("boom");
-		};
-		await expect(assertOwnerWrite(throws, req, write)).rejects.toMatchObject(ownerOnly);
-		await expect(assertOwnerWrite(async () => false, req, write)).rejects.toMatchObject(ownerOnly);
+	it("writes still require an exact allowed Origin", () => {
+		for (const ok of [
+			at("pi.wai2shine.com", "https://pi.wai2shine.com"),
+			at("127.0.0.1:8787", "https://spark.tailbb5055.ts.net:8787"),
+		]) {
+			expect(() => assertExplorerWrite(ok)).not.toThrow();
+		}
+		for (const bad of [
+			at("127.0.0.1:8787"),
+			at("127.0.0.1:8787", "http://127.0.0.1:8787"),
+			at("pi.wai2shine.com", "https://elsewhere.example"),
+			at("127.0.0.1:8787", "http://127.0.0.1:5173"),
+			at("pi.wai2shine.com", "https://pi.wai2shine.com:444"),
+		]) {
+			expect(refusalOf(() => assertExplorerWrite(bad))).toEqual({ code: "ORIGIN_REFUSED", status: 403 });
+			expect(() => assertExplorerRead(bad)).not.toThrow();
+		}
 	});
 });

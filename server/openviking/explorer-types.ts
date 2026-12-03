@@ -2,10 +2,9 @@
  * Memory Explorer — the one contract both build slices use (backend #161, rule 18 Task 1): request and response
  * shapes of G2-G7 exactly as `.temper/features/openviking-dashboard/spec-explorer{,-writes}.md` (architecture #541)
  * tables them, every refusal code with its HTTP status, the changelog line of contract §7.4b R-CHANGELOG-1e, and the
- * dependencies a route gets (owner gate OI-1, clock, shutdown hook). Errors use the existing body
+ * dependencies a route gets (clock, shutdown hook). Errors use the existing body
  * `{ error: { code, message, details? } }` through `OpenVikingDashboardError` (`explorerRefusal`, explorer-rules.ts).
  */
-import type { OpenVikingOwnerGate } from "./owner-gate.js";
 import type { OpenVikingHealthState, OpenVikingRoleId } from "./types.js";
 
 // ---- refusals ----
@@ -15,7 +14,7 @@ export const OPENVIKING_EXPLORER_REFUSAL_STATUS = {
 	URI_INVALID: 400,
 	URI_OUTSIDE_ROOTS: 400,
 	SETUP_FILE_LOCKED: 403,
-	OWNER_ONLY: 403,
+	ORIGIN_REFUSED: 403,
 	NOT_A_FOLDER: 400,
 	NOT_A_FILE: 400,
 	LEVEL_INVALID: 400,
@@ -173,7 +172,11 @@ export interface OpenVikingSpecialistSlug {
 	/** null: that listing did not answer. */
 	has_notebook: boolean | null;
 	has_memories: boolean | null;
-	/** Files under the slug root; null when unmeasured (never 0). */
+	/** Eligible leaves under the slug root excluding its direct archive/ subtree; null when unmeasured. */
+	memories_notes: number | null;
+	/** Eligible leaves under the direct archive/ subtree only; null when unmeasured. */
+	archive_notes: number | null;
+	/** Both buckets plus notebook presence; null when any operand is unknown. */
 	notes: number | null;
 }
 
@@ -339,13 +342,9 @@ export interface OpenVikingUndoRequest {
 export type OpenVikingUndoResponse =
 	{ operation_id: string; state: "cancelled" } | { operation_id: string; state: "undone"; mod_time: string };
 
-/**
- * Operation states (spec-explorer-writes.md "Operation States"); in memory only. `undo_pending`: a held delete
- * whose undo was asked for (R-OWNER-UNDO-1); it never runs from there.
- */
+/** Operation states (spec-explorer-writes.md "Operation States"); in memory only. */
 export type OpenVikingOperationState =
 	| "pending"
-	| "undo_pending"
 	| "applied"
 	| "failed"
 	| "cancelled"
@@ -361,7 +360,10 @@ export const OWNER_EXPLORER_SOURCE = "owner_explorer";
 export const OWNER_EXPLORER_ROLE = "owner";
 export const OWNER_EXPLORER_ACTIONS = ["owner_edit", "owner_delete", "owner_undo"] as const;
 export type OwnerExplorerAction = (typeof OWNER_EXPLORER_ACTIONS)[number];
-/** `unconfirmed`: an `owner_undo` whose confirmation was asked for and never given (R-OWNER-UNDO-1). */
+/**
+ * `unconfirmed`: an `owner_undo` whose passkey confirmation was asked for and never given; written only before Ops
+ * #1236 removed the passkey, still read from older change-record lines.
+ */
 export type OwnerExplorerOutcome =
 	"applied" | "cancelled" | "not_applied_restart" | "failed" | "refused" | "unconfirmed";
 
@@ -407,16 +409,9 @@ export interface OpenVikingExplorerClock {
 
 /** What the explorer routes are given (no env or fixture branch decides any of it, rule 29). */
 export interface OpenVikingExplorerOptions {
-	/** OI-1; production passes the passkey owner check's gate (owner-check.ts, R-OWNER-READ-2/R-OWNER-WRITE-1). */
-	ownerGate: OpenVikingOwnerGate;
 	clock: OpenVikingExplorerClock;
 	/** Receives the hook that ends every pending delete as `not_applied_restart` when the server stops. */
 	onShutdown: (hook: () => Promise<void>) => void;
-	/**
-	 * Receives the writes' undo ask (R-OWNER-UNDO-1): the owner check calls it when `owner/write/options` is asked for
-	 * an undo, with the challenge's end; a held delete freezes until then.
-	 */
-	onUndoAsk: (ask: (operationId: string, untilMs: number) => void) => void;
 	/** pi-identity's identities folder: specialist configs for the slug label only (v2 §5l.15, display only). */
 	identitiesDir: string;
 }

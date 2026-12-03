@@ -12,10 +12,11 @@
  * taskKickoffText), told by its fixed second paragraph. The owner's own messages never fold: only a text
  * that starts with "[Queue] " is a card, so one that mentions [Queue] later stays open.
  */
+import { messageSourceOf, QUEUE_CARD_HEAD } from "../../server/message-origin.js";
 import type { UiMessage } from "./types";
 
-/** How every report card's text starts. */
-export const QUEUE_CARD_HEAD = "[Queue] ";
+/** How every report card's text starts (message-origin.ts). */
+export { QUEUE_CARD_HEAD };
 /** customType prefix of the queue's notes. */
 export const QUEUE_NOTE_TYPE = "queue-";
 /** kickoffText's second paragraph: a task worked in the queue's own chat. */
@@ -53,7 +54,7 @@ export function isQueuePlanText(text: string): boolean {
 export function queueReportFold(m: Foldable): string | null {
 	if (m.role === "custom" ? !m.customType?.startsWith(QUEUE_NOTE_TYPE) : m.role !== "user") return null;
 	const text = textOf(m);
-	if (m.role === "user" && !text.startsWith(QUEUE_CARD_HEAD)) return null;
+	if (m.role === "user" && messageSourceOf(text) !== "queue") return null;
 	if (isQueuePlanText(text)) return null;
 	const first = text.split("\n").find((l) => l.trim()) ?? "";
 	return first

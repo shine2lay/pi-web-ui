@@ -22,6 +22,8 @@
 // job's own bound, the later job gives way without ever having started (nothing of it ran). Jobs that finish
 // normally keep the queue's order exactly as before. Nothing here reads or writes a transcript.
 
+import { createOpenPhaseTrace } from "./open-phase.js";
+
 /** What a queued open is, for the log and for what it holds if it gives way. */
 export interface OpenJob {
 	/** What it is, e.g. "new chat", "open /path/to/chat.jsonl", "folder switch to /x", "client create (blank)". */
@@ -178,6 +180,7 @@ export function makeOpenChain(opts: {
 
 		// 2. Run it, bounded.
 		const startedAt = now();
+		const phase = createOpenPhaseTrace(now);
 		let ended = false;
 		let gaveWay = false;
 		let slowTimer: ReturnType<typeof setTimeout> | null = null;
@@ -187,12 +190,14 @@ export function makeOpenChain(opts: {
 			const ran = now() - startedAt;
 			if (!gaveWay) {
 				log(
-					`[open-chain] still running after ${secs(ran)}: ${who(job)}; ${waiting} open(s) waiting behind it; it gives way at ${secs(t.boundMs)}`,
+					`[open-chain] still running after ${secs(ran)}: ${who(job)}; ${waiting} open(s) waiting behind it; it gives way at ${secs(t.boundMs)}; ${phase.suffix()}`,
 				);
 			} else if (now() - lastHeldLog >= 15 * t.slowEveryMs) {
 				// After giving way it only holds its window (and transcript): a line every quarter hour is enough.
 				lastHeldLog = now();
-				log(`[open-chain] still not ended after ${secs(ran)} (gave way at ${secs(t.boundMs)}): ${who(job)}`);
+				log(
+					`[open-chain] still not ended after ${secs(ran)} (gave way at ${secs(t.boundMs)}): ${who(job)}; ${phase.suffix()}`,
+				);
 			}
 			slowTimer = setTimeout(slow, t.slowEveryMs);
 			slowTimer.unref?.();
@@ -202,12 +207,13 @@ export function makeOpenChain(opts: {
 
 		const running: Promise<Outcome<T>> = (async () => {
 			try {
-				return { ok: true as const, value: await run() };
+				return { ok: true as const, value: await phase.run(run) };
 			} catch (error) {
 				return { ok: false as const, error };
 			}
 		})().then((outcome) => {
 			ended = true;
+			phase.settle();
 			if (slowTimer) clearTimeout(slowTimer);
 			slowTimer = null;
 			return outcome;
@@ -231,7 +237,7 @@ export function makeOpenChain(opts: {
 		const mine: Held = { job, since: now(), done, end };
 		held.add(mine);
 		log(
-			`[open-chain] gave way after ${secs(now() - startedAt)}: ${who(job)} is still running; the next open goes ahead, its caller gets an error, and it keeps window ${job.owner}${job.disk ? ` and ${diskText(job.disk)}` : ""} until it ends`,
+			`[open-chain] gave way after ${secs(now() - startedAt)}: ${who(job)} is still running; the next open goes ahead, its caller gets an error, and it keeps window ${job.owner}${job.disk ? ` and ${diskText(job.disk)}` : ""} until it ends; ${phase.suffix()}`,
 		);
 		release();
 		void running.then((outcome) => {

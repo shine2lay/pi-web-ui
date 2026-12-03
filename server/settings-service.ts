@@ -359,9 +359,10 @@ export class SettingsService {
 				thinkingWrap: this.settings.thinkingWrap,
 				toolsWrap: this.settings.toolsWrap,
 				toolImagesEnabled: this.settings.toolImagesEnabled ?? true,
-				...(this.settings.quietQueueWakes ? { quietQueueWakes: true } : {}),
-				...(this.settings.quietStallPokes ? { quietStallPokes: true } : {}),
-				...(this.settings.quietScheduledWakes ? { quietScheduledWakes: true } : {}),
+				// Always both values: the browser reads a missing key as on (the default since 2026-11-28).
+				quietQueueWakes: this.settings.quietQueueWakes !== false,
+				quietStallPokes: this.settings.quietStallPokes !== false,
+				quietScheduledWakes: this.settings.quietScheduledWakes !== false,
 				...(this.settings.ownerQuestionsViaCoo ? { ownerQuestionsViaCoo: true } : {}),
 				visionBridgeEnabled: this.settings.visionBridgeEnabled,
 				visionBridgeModel: this.settings.visionBridgeModel,

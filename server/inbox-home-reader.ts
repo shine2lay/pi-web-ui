@@ -22,7 +22,7 @@ export function inboxDigest(value: unknown): string {
 function classification(
 	r: RoleMessageRecord,
 	records: RoleMessageRecord[],
-	ports: InboxRuntimePorts,
+	ports: Pick<InboxRuntimePorts, "senderTask" | "now">,
 ): Pick<InboxView, "class" | "basePriority" | "route" | "reason"> {
 	const out = (cls: InboxClass, base: InboxPriority, route: InboxView["route"], rule: string) => ({
 		class: cls,
@@ -63,6 +63,21 @@ function classification(
 		return out("reply_required", "P2", "helper_eligible", "PRI-10");
 	}
 	return out("turn_required", "P2", "home_only", "ROUTE-3");
+}
+/** Journal-free advisory priority; source fields and verified sender task metadata only. */
+export function homePriority(
+	r: RoleMessageRecord,
+	records: RoleMessageRecord[],
+	ports: Pick<InboxRuntimePorts, "senderTask" | "now">,
+	ageEligible = true,
+) {
+	const cls = classification(r, records, ports);
+	const aged = ageEligible && cls.basePriority === "P2" && ports.now() - r.at >= 45 * 60_000;
+	return {
+		...cls,
+		effectivePriority: aged ? ("P1" as const) : cls.basePriority,
+		promotedAt: aged ? r.at + 45 * 60_000 : null,
+	};
 }
 export function homeView(
 	r: RoleMessageRecord,
@@ -136,8 +151,7 @@ export function homeView(
 	}
 	const needsHome = own.some((line) => line.op === "release" && line.reason === "needs_home");
 	const taskAccepted = own.some((line) => line.op === "effect_done" && line.effect === "task");
-	const aged =
-		cls.basePriority === "P2" && ["open", "claimed"].includes(life.state) && ports.now() - r.at >= 45 * 60_000;
+	const priority = homePriority(r, records, ports, ["open", "claimed"].includes(life.state));
 	return {
 		v: "rpi/1",
 		key,
@@ -147,8 +161,8 @@ export function homeView(
 		source: { kind: "role-message", ref: r.id },
 		...cls,
 		route: needsHome || taskAccepted ? "home_only" : cls.route,
-		effectivePriority: aged || (needsHome && cls.basePriority > "P1") ? "P1" : cls.basePriority,
-		promotedAt: aged ? r.at + 45 * 60_000 : null,
+		effectivePriority: needsHome && priority.effectivePriority > "P1" ? "P1" : priority.effectivePriority,
+		promotedAt: priority.promotedAt,
 		person: null,
 		payloadAuthority: "none",
 		lifecycle: life,

@@ -1,5 +1,5 @@
 /**
- * The one modal box the Memory page uses (the change confirm, the owner's sign-in, his passkeys):
+ * The one modal box the Memory page uses (the change confirm):
  * `role="dialog"` + `aria-modal`, the page behind made inert, the first control (or `initialFocus`)
  * focused, Tab and Shift+Tab kept inside, Escape closes, and focus goes back to what opened it.
  */

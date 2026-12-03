@@ -4,20 +4,20 @@
  * - GET  /api/openviking/tree?uri=&offset=&limit=
  * - GET  /api/openviking/note?uri=&level=
  * - POST /api/openviking/search
- * Each asks the one owner gate (owner-gate.ts) first, before it reads its input (R-OWNER-GATE-1; Security
- * rm-b52897e2 L1): a request without a session learns nothing, not even whether its uri is valid. Then the uri rule,
+ * Each runs the address check (explorer-address.ts) first, before it reads its input (Security rm-b52897e2 L1): a
+ * refused request learns nothing, not even whether its uri is valid. No sign-in (Ops #1236). Then the uri rule,
  * the query or body, the setup-file lock (G8), `/health`, and the daemon reads. Other methods: 405, except PUT and
  * DELETE on `/note`, which go on to the write routes (explorer-write-routes.ts).
  */
 import type { Express, NextFunction, Request, Response } from "express";
 import type { OpenVikingDaemonClient } from "./client.js";
+import { assertExplorerRead } from "./explorer-address.js";
 import { assertMemoryReachable, toExplorerError } from "./explorer-daemon.js";
 import { buildNote, parseNoteLevel } from "./explorer-note-read.js";
 import { explorerRefusal, isSetupFile, parseExplorerUri } from "./explorer-rules.js";
 import { parseSearchRequest, runSearch } from "./explorer-search.js";
 import { buildTreeFolder, buildTreeRoots } from "./explorer-tree-read.js";
 import { EXPLORER_FOLDER_LIMIT, type OpenVikingExplorerUri, type OpenVikingSearchRequest } from "./explorer-types.js";
-import { assertOwner, type OpenVikingOwnerGate } from "./owner-gate.js";
 import { methodNotAllowedResult, okResult, sendRouteResult, toErrorResult } from "./route-result.js";
 import { OpenVikingDashboardError } from "./types.js";
 
@@ -26,7 +26,7 @@ type Handler = (req: Request) => Promise<unknown>;
 /** `/note` methods the write routes (registered after these) answer. */
 const NOTE_WRITE_METHODS: readonly string[] = ["PUT", "DELETE"];
 
-/** A uri the request may read (the gate already passed it): inside the roots, and not a locked setup file. */
+/** A uri the request may read: inside the roots, and not a locked setup file. */
 function readableUri(raw: unknown): OpenVikingExplorerUri {
 	const target = parseExplorerUri(raw);
 	if (isSetupFile(target.uri)) {
@@ -59,12 +59,7 @@ function folderPage(req: Request): { offset: number; limit: number } {
 	};
 }
 
-export function registerExplorerReadRoutes(
-	app: Express,
-	client: OpenVikingDaemonClient,
-	gate: OpenVikingOwnerGate,
-	identitiesDir: string,
-): void {
+export function registerExplorerReadRoutes(app: Express, client: OpenVikingDaemonClient, identitiesDir: string): void {
 	const { http } = client;
 	const route = (path: string, method: "GET" | "POST", handler: Handler, servedLater: readonly string[] = []) => {
 		app.all(path, async (req: Request, res: Response, next: NextFunction) => {
@@ -78,7 +73,7 @@ export function registerExplorerReadRoutes(
 				return;
 			}
 			try {
-				assertOwner(gate, req);
+				assertExplorerRead(req);
 				sendRouteResult(res, okResult(await handler(req)));
 			} catch (err) {
 				sendRouteResult(res, toErrorResult(toExplorerError(err)));

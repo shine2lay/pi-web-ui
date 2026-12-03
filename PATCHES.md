@@ -10,6 +10,65 @@ Fork of [`xing-shuyin/pi-web-ui`](https://github.com/xing-shuyin/pi-web-ui) (MIT
 
 上游节奏很快（一天两三个版本），不必追每个 tag：按需（想要某个修复/功能时）或每周同步一次即可。
 
+## lead-recovery-diagnostics: close branch, static cause and sparse port metadata
+
+- `local` (Ops #1205, Architecture `rm-1e39cad3`). Extends `server/lead-recovery-diagnostic.ts` with optional closed `branch` (`cold | loaded`), optional closed `port` (the 14 sparse port literals), inspected static own-data `code` and absent-`code` exact static-message causes, and one shared synchronous/async sparse-port tracker (`createRecoveryPortTracker`), plus `projectLeadStatus` projection so scheduled retries surface bounded metadata. Legacy 3-field records stay valid; no recovery behavior, port call order/count, error identity or journal schema changes. Tests: `tests/unit/lead-recovery-closed-diagnostics.test.ts`.
+- Undo: revert this diagnostic-only patch through the supported paired release path; legacy 3-field consumers remain compatible and all pending plans, archives, holds and authority stay untouched.
+
+## piworks-ticket-replies: optional owner-bound Telegram replies
+
+The existing poller captures only replies to recorded piWorks bot messages from its configured private owner. A local journal precedes the offset commit; piWorks owns ticket answers. Without the bridge key path the integration is off. Normal role and approval routing are unchanged. See `tests/unit/piworks-telegram.test.ts`.
+
+## lead-recovery-diagnostics: retain closed failure metadata without changing recovery
+
+- `local` (Ops #1199/#1200). One SDK-free codec carries latest observed stage/cause/time through existing host/checks/cold-worker paths. No error payload serialization, new operator, recovery decision, native writer or journal schema change. Contract and hypothesis: `docs/native-recovery-diagnostics.md`.
+- Frozen assertions: `tests/acceptance/recovery-diagnostics/` (now in normal Vitest coverage); cached finish/readback fault twins: `tests/unit/lead-recovery-diagnostic-wiring.test.ts`. Source tests do not prove live recovery. Lead alone coordinates the supported paired installation and QA256 changed-surface receipt.
+- Undo: revert this diagnostic-only patch through the supported paired release path. Code rollback is not native undo; retain all pending plans, archives, holds and original authority.
+
+## home-native-baseline: restore eligible replies without settling held inbox effects
+
+- `local` (Ops #1161, owner-approved temporary restoration). Withdraw new HOME execution before claims/effects; retain canonical ledger pins, source records and held guard history. Registered tools use the current native route with actor/causality/ownership, current accounting and persistence-result checks. No old effect is retried or acknowledged.
+- Native capped roles conservatively wait one existing policy window after cutover; policy exemptions remain. Priority/crash/replay inbox guarantees are explicitly withdrawn, not claimed recovered. Details and safe undo: `docs/home-inbox-1161-wip.md`.
+- Checks: `tests/unit/inbox-native-baseline.test.ts`, `tests/unit/inbox-native-policy.test.ts`; historical priority recovery remains explicitly unproved in `tests/unit/inbox-prepared-maintenance.test.ts`.
+
+## lead-compaction-join: schedule native lead catch-up with honest protected floors
+
+- `local` (Ops #1159, integration of H/E/T under Ops1154 / Architecture611). Joins the existing native admission singleton to the off-thread executor and scalar scheduler. Startup, settled, home-open and existing idle cadence share one orchestration path; paired OpenViking removes the replaced synchronous v2 turn-end hook.
+- Native recovery is awaited before retry; canonical archive/plan/native ownership remains unchanged. The existing authenticated busy diagnostics exposes sanitized status and same-attempt measurements, never raw content. Worker ACP and emergency recovery are untouched.
+- Tests: `tests/unit/lead-compaction-checks.test.ts`, `tests/unit/lead-compaction-scheduler.test.ts`, actual external `tests/helpers/lead-compaction-acceptance.mts`; full frozen A1–A6 and installed proof remain required, not inferred from source checks. Contract, limits and paired rollback: `docs/lead-compaction-integration.md`.
+- Undo: deploy the recorded prior paired web/add-on release through `pi-web-deploy`; never delete archives, native entries or append-only plans/attempts.
+
+## lead-thinking-default: isolated canonical home effort
+
+- `local` (Ops #1170). Persisted lead-only High default and exact-session owner choices live outside transcripts; canonical homes only, with ambiguous older thinking history protected. Workers, model/provider choices and shared model defaults are unchanged.
+- `server/lead-thinking.ts` owns resolution and validated public-state application. Native `setThinkingLevel({persist:false})` still appends history, so the isolated control deliberately does not use it. The queue host shares the resolver with pi-queue's next-turn routing; `scripts/lead-thinking-control.mjs` returns metadata-only receipts without starting a model turn.
+- New-session initialization is recorded only before SDK creation can expose a picker; existing blank chats are never assumed unchosen. Unsupported levels refuse rather than clamp. Tests: `tests/unit/lead-thinking.test.ts` and pi-queue `tests/model-lead-hook.test.ts`. Undo: disable the persisted default with the control, or revert this patch and deploy the prior web/add-on pair; preserve the external choice file and all history.
+
+## interrupted-task-continuation: mirror durable automatic recovery
+
+- `local` (Ops #1172). Shine: interrupted task runs resume automatically; explicit pauses and substantive decisions stay protected. The add-on owns recovery and scheduling; the web cold reader mirrors its typed interruption records without creating a second writer or owner answer.
+- Hypothesis and checks: pi-queue `docs/hypotheses/2026-11-27-ops-1172-auto-continuation.md`, `tests/auto-continuation.test.ts`; web `tests/unit/task-queue-interruption.test.ts` compares canonical and cold-reader replay.
+- Installation: bundle the paired pi-queue source with this web commit through `pi-web-deploy`; Ops lead installs only after QA #262 finishes its live-build-bound check. Undo: disable the paired runtime recovery hooks while retaining both readers for the new durable records, then deploy that compatible bundle. Do not roll back to readers that cannot understand saved interruption/admission records; never edit queue journals.
+
+## delivery-proof-focus: canonical proof and explicit current project
+
+- `local` (Ops #1167; Product linked-four-sections brief, Architecture project-delivery-hierarchy contract). Reuses native project acceptance; no nested delivery entity, live focus write or migration.
+- Hypothesis: Roles loses native proof and initiative outcome; a versioned canonical projection restores proof/by/at and exact queue/task/added refs without another formula. Explicit selected/unselected/stale/unavailable focus prevents guessed selection. Missing bridge preserves met=true as proof unavailable.
+- `server/work-delivery-bridge.ts` consumes pi-queue readers v4; `server/work-records.ts` projects shared DTOs. Cache includes canonical reader identities: failing-first startup test showed unchanged log stats otherwise retain unavailable data after the add-on loads.
+- Tests: `tests/unit/work-delivery-bridge.test.ts`, `tests/unit/work-delivery-cache.test.ts`, existing registry/overview reader tests; paired canonical acceptance in pi-queue `tests/work-delivery.test.ts`. Undo: revert these source/DTO commits and deploy the previous web build; additive registry focus events require the compatible pi-queue reader to remain installed.
+
+## sealed-test-isolation: keep parallel fixture cleanup inside its own test file
+
+- `local` (Ops #1156 gate repair). Even under `PI_SEALED`, `tests/unit/setup-temp-pi-dirs.ts` allocates each test file its own temporary agent/web folders inside the sealed temporary directory. Previously ten workers shared one agent folder and a suite's cleanup could delete another suite's source journal. Worker counts, sealed HOME/network/key protections and assertions are unchanged.
+- Failing-first proof: `tests/unit/sealed-fixture-isolation.test.ts`; unchanged `open-chain-wedge.test.ts` and `session-index.test.ts` exercise transcript preservation under the normal parallel gate. Undo: revert this harness-only patch, not the host safety boundary.
+
+## lead-native-fence: retain input across fenced native lead compaction
+
+- `local` (Ops #1156, H slice of Ops1154 / Architecture611). One host-owned per-file revision/generation/admission domain covers native manager writes, input, open, reload and disposal. Cached compaction uses the same live SDK manager and public refresh; cold compaction uses an exclusively owned native worker, fsync/reopen and the existing E journal's durable acknowledgement.
+- Incoming input stays owned during commit or failed-refresh recovery. Native deferred notes count as pending even when the SDK's public pending count is zero. Public factory reconstruction retains the existing home/conversation and rebinds queued input; no detached cached manager or private SDK method is introduced.
+- Contract and integration: `docs/lead-compaction-host.md`. Checks: `tests/unit/lead-compaction-host.test.ts`, external `tests/helpers/lead-compaction-host-acceptance.ts`, and canonical E/native `tests/helpers/lead-compaction-cold-proof.mts`. Unsupported full acceptance cases fail explicitly. No scheduler activation/deploy or largest-real responsiveness claim in H.
+- Undo: revert this patch and deploy the chosen prior web ref with `pi-web-deploy`; preserve all native history, archives and append-only E records. Integration owns installation and rollback receipts.
+
 ## repair-1144: remove recovery hang and stage local add-ons without hiding questions
 
 - `local` (Ops #1144; Shine `dr-88854f3751a1`). Reverts `1fdd45fc`, `06f947c0`, `e490271b`, removing the recovery host and its obsolete tests; preserves `26e1470b`, `330a6835`, `bf49100b`.
@@ -8967,7 +9026,12 @@ no decision record was written for it.
 - Checks: `tests/unit/proof-check-qa-messages.test.ts` (17 cases on a stand-in `proof-check` on a temp PATH + 4 on the real tool with QA's fixtures: M12's two sign-offs refused, a task-close `PASS: ...` line without a proof refused, a clean pass stamped, a FAIL report sent unchanged). Red before the module existed; bite: removing the `message_role` call fails 10, removing the `telegram_send` call fails 3. Proof `~/ops-checks/proof-check/wiring-messages-proof.md`.
 - Sync cost: two new files, one block in `server/role-message-tool.ts`, gate set-up in `server/agent-service.ts`. Undo: revert the commit and this entry, then `pi-web-deploy` (or `pi-web-deploy rollback` right after the install).
 
-## memory-open-reads: the Memory page opens with no passkey sign-in; each change still asks for the passkey
+## memory-no-owner-lock: Memory reads and writes no longer need a passkey
+
+- `local`, never upstream (Ops #1236; Shine 2026-12-02). Removes the Explorer owner gate, WebAuthn routes, enrollment and UI. Keeps tailnet access, Host and write-Origin checks, note validation, the 10-second undo window, and the write audit. Audit records the Explorer as the source, not which person made the change.
+- No migration or deletion: the old `~/.pi-web-ui/owner-passkeys.json` is unused. See `tests/unit/openviking-explorer-open.test.ts` and `tests/unit/memory-explorer-open.test.ts`. Undo: revert this change and redeploy.
+
+## memory-open-reads: the Memory page opens with no passkey sign-in (historical; superseded by Ops #1236)
 
 - `local`, never upstream (Ops #1080; owner Shine 2026-11-22, `dr-c54a3286d823`: "if they can reach pi they can ask for all of it anyways, no reason to guard it", scope "Remove sign-in only, keep for edits"; hypothesis `docs/hypotheses/2026-11-22-ops-1080-memory-remove-read-signin.md`; contract `.temper/features/openviking-dashboard/spec-explorer-owner.md` R-OWNER-READ-2, R-OWNER-WRITE-1/2).
 - Server (`server/openviking/owner-check.ts`, `owner-routes.ts`, `owner-ceremony-store.ts`, `owner-session-types.ts`, `owner-refusal.ts`, `owner-gate.ts`): gate access `read` answers yes (Host/Origin still checked by `ownerAddressAllowed`; `ownerCheckMissing` still refuses all). Deleted, no shims: `OwnerSessionStore`, the `pi_owner_session` cookie, `session/options`, `session/verify`, `session/logout`. `write/options` needs `X-Owner-Write: 1`, an exact Origin, a valid op and a passkey of that host; its challenge is bound to op + host. New `GET owner/passkeys`: this host's passkeys as `{ id, rp_id, created_at }`, never a public key.

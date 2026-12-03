@@ -71,6 +71,13 @@ describe("validated per-chat speed", () => {
 		expect(reg.view(sm, ASTRA)?.effective).toBe(mode);
 		expect(reg.view(sm, ASTRA)?.confirmedMode).toBeUndefined();
 	});
+	it("offers and requests Ultrafast for GPT-6.2 Astra only on Codex", () => {
+		const model = { ...ASTRA, id: "gpt-6.2-astra" };
+		const { reg, sm } = setup();
+		expect(reg.view(sm, model)?.ultrafastAvailable).toBe(true);
+		expect(request(reg, sm, model)?.service_tier).toBe("ultrafast");
+		expect(request(reg, sm, { ...model, provider: "openai" })).toBeUndefined();
+	});
 	it("never upgrades saved Fast and never applies Ultrafast to another model", () => {
 		expect(fastTierFor(ASTRA.id, "fast")).toBe("priority");
 		expect(fastTierFor(SOL.id, "ultrafast")).toBeUndefined();

@@ -1,4 +1,8 @@
-# Ordinary HOME inbox delivery
+# Ordinary HOME inbox delivery (historical full-priority mode)
+
+This describes the withdrawn full-priority protocol, NOT the installed guarantees.
+The temporary native baseline and ordering-only HOME slice are documented in
+`docs/home-inbox-1161-wip.md`. Generation50 remains held; helpers are unavailable.
 
 ## Scope
 

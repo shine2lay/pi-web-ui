@@ -1,8 +1,14 @@
 import { join } from "node:path";
+import {
+	INSTALLED_HOME_INBOX_MODE,
+	NativeInboxBaseline,
+	nativeBaselinePins,
+	type HomeInboxMode,
+} from "./inbox-native-baseline.js";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { inheritInboxRoot, nativeInboxRoot, type NativeRoot } from "./inbox-native-dispatch.js";
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
-import { InboxRuntime, type InboxClaim, type InboxRuntimePorts } from "./inbox-runtime.js";
+import { InboxRuntime, compareInboxPriority, type InboxClaim, type InboxRuntimePorts } from "./inbox-runtime.js";
 import { installRoleMailBoundary } from "./role-mail-boundary.js";
 import { ownTaskOf } from "./own-task.js";
 import { taskQueueAll } from "./task-queue.js";
@@ -13,11 +19,16 @@ import {
 	type RoleMessageSender,
 	type RoleMessageSendInput,
 } from "./role-messages.js";
-import { readHomeMessages } from "./inbox-home-reader.js";
+import { homePriority, readHomeMessages } from "./inbox-home-reader.js";
 import { samePath } from "./identities.js";
 import type { RoleMessageGuardSendResult } from "./role-message-guard-host.js";
 
 type Home = { id: string; homeChat?: string | null };
+/** Ops #1180/#1231: backstop for how long a send waits for the HOME inbox start after a restart before it is
+ *  refused. The start only begins after the restart's carry-on and queue chats (index.ts), which took up to
+ *  532 s in the week to 12-02; a send needed up to 399 s. 30 min is 3x that p100 and only guards a hung start. */
+export const HOME_INBOX_START_WAIT_MS = 30 * 60_000;
+const sinceServerStart = () => Math.round(process.uptime() * 1000);
 let service: InboxHomeHost | undefined;
 export function configureInboxHome(host: InboxHomeHost | undefined): void {
 	service = host;
@@ -25,40 +36,84 @@ export function configureInboxHome(host: InboxHomeHost | undefined): void {
 
 /** Ordinary HOME integration only. No helper launch, native queue or owner-source admission. */
 export class InboxHomeHost {
-	readonly runtime: InboxRuntime;
+	/** Retention remains available even when this service is absent or execution is withdrawn. */
+	static retentionPinsFor(ledgerFile: string): ReadonlySet<string> {
+		return nativeBaselinePins(ledgerFile);
+	}
+	private runtimeInstance: InboxRuntime | undefined;
+	get runtime(): InboxRuntime {
+		if (this.mode === "temporary_native_baseline") throw new Error("Native ordering cannot enter inbox runtime");
+		return (this.runtimeInstance ??= new InboxRuntime({ ...this.ports, senderTask: (file) => this.senderTask(file) }));
+	}
+	private senderTask(file: string) {
+		const value = this.metadata.get(file);
+		if (!this.metadata.has(file) || value instanceof Error) throw new Error("E_RPI_UNKNOWN: sender metadata");
+		return value;
+	}
 	private metadata = new Map<string, ReturnType<NonNullable<InboxRuntimePorts["senderTask"]>> | Error>();
 	private active = new Map<string, InboxClaim>();
 	private roots = new Map<string, NativeRoot>();
 	private ready = false;
+	private readonly baseline: NativeInboxBaseline;
 	private landings = new Map<string, Promise<void>>();
 	private replies = new Map<string, Promise<unknown>>();
+	private startSettled!: () => void;
+	/** Settles (never rejects) once the first start attempt ends, whether it worked or failed. */
+	private readonly startAttempt = new Promise<void>((resolve) => (this.startSettled = resolve));
 	/** The guard must recover before inbox intents can be qualified. */
 	async startWithGuard(changed: () => void): Promise<void> {
+		const began = sinceServerStart();
+		let guardMs = 0;
+		const timing = () => `in ${sinceServerStart()} ms after server start (began at ${began} ms; guard ${guardMs} ms)`;
 		try {
-			await this.ports.guard.start();
+			await this.ports.guard.start().finally(() => (guardMs = sinceServerStart() - began));
 			await this.start();
-			changed();
+			console.log(`[home-inbox] cutover ready ${timing()}`); // Ops #1231: logged on every start
 		} catch (error) {
+			console.log(`[home-inbox] cutover failed ${timing()}: ${(error as Error)?.message ?? String(error)}`);
 			console.error("HOME inbox recovery unavailable", error);
+		} finally {
+			this.startSettled();
+			changed();
+		}
+	}
+	/** Ops #1180: a send made before the native cutover exists waits for the start attempt (bounded), then
+	 *  meets the unchanged admission; a failed or overlong start is still refused by it. */
+	async whenStarted(): Promise<void> {
+		if (this.mode !== "temporary_native_baseline") return;
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		try {
+			await Promise.race([this.startAttempt, new Promise<void>((r) => (timer = setTimeout(r, this.startWaitMs)))]);
+		} finally {
+			clearTimeout(timer);
 		}
 	}
 	async start(): Promise<void> {
+		this.ready = false;
+		if (this.mode === "temporary_native_baseline") {
+			try {
+				this.baseline.start();
+			} finally {
+				this.startSettled();
+			}
+			return;
+		}
+		if (this.ports.guard.state.status !== "ready")
+			throw new Error("E_RPI_UNKNOWN: approval guard unavailable; requests retained; guard recovery required");
 		await this.refresh();
 		await this.runtime.recover();
-		this.ready = true;
+		this.ready = this.ports.guard.state.status === "ready";
 	}
 	constructor(
 		readonly ports: InboxRuntimePorts,
 		readonly homes: () => readonly Home[],
+		readonly mode: HomeInboxMode = "priority",
+		private readonly startWaitMs = HOME_INBOX_START_WAIT_MS,
 	) {
-		this.runtime = new InboxRuntime({
-			...ports,
-			senderTask: (file) => {
-				const value = this.metadata.get(file);
-				if (!this.metadata.has(file) || value instanceof Error) throw new Error("E_RPI_UNKNOWN: sender metadata");
-				return value;
-			},
-		});
+		this.baseline = new NativeInboxBaseline(ports, homes);
+		if (mode === "temporary_native_baseline")
+			ports.messages.registerNativeAdmission((sender, input) => this.baseline.refusal(sender, input));
+		if (mode === "priority") void this.runtime;
 	}
 	role(file: string | undefined): string | undefined {
 		return file ? this.homes().find((h) => h.homeChat && samePath(h.homeChat, file))?.id : undefined;
@@ -85,8 +140,47 @@ export class InboxHomeHost {
 			}),
 		);
 	}
+	private nativeRanks(role: string, records: RoleMessageRecord[]): Map<string, number> {
+		const ports = { now: this.ports.now, senderTask: (file: string) => this.senderTask(file) };
+		const ranked = records
+			.filter((r) => r.to.role === role && !r.peer)
+			.map((r) => ({
+				id: r.id,
+				key: `rm:${r.id}`,
+				at: r.at,
+				...homePriority(r, records, ports),
+			}))
+			.sort(compareInboxPriority);
+		return new Map(ranked.map((r, index) => [r.id, index]));
+	}
 	async orderWaiting(records: readonly RoleMessageRecord[]): Promise<readonly RoleMessageRecord[]> {
-		if (!this.ready) return records;
+		if (this.mode === "temporary_native_baseline") {
+			try {
+				await this.refresh();
+				const source = readHomeMessages(this.ports.roleMessagesFile);
+				const result = [...records];
+				for (const home of this.homes()) {
+					if (!home.homeChat) continue;
+					const ranks = this.nativeRanks(home.id, source);
+					const slots = records.flatMap((r, i) =>
+						!r.peer && r.kind !== "reply" && r.to.role === home.id && (!r.target || samePath(r.target, home.homeChat!))
+							? [i]
+							: [],
+					);
+					const ordered = slots
+						.map((i) => records[i])
+						.sort((a, b) => (ranks.get(a.id) ?? Infinity) - (ranks.get(b.id) ?? Infinity));
+					slots.forEach((slot, i) => {
+						result[slot] = ordered[i];
+					});
+				}
+				return result;
+			} catch (error) {
+				console.error("HOME advisory ordering unavailable; native order retained", error);
+				return records;
+			}
+		}
+		if (!this.ready || this.ports.guard.state.status !== "ready") return records;
 		await this.refresh();
 		await this.runtime.recover(false);
 		const result = [...records];
@@ -112,6 +206,7 @@ export class InboxHomeHost {
 		return result;
 	}
 	retentionPins(): ReadonlySet<string> {
+		if (this.mode === "temporary_native_baseline") return nativeBaselinePins(this.ports.ledgerFile);
 		const pins = new Set<string>();
 		for (const home of this.homes()) {
 			const read = this.runtime.read(home.id);
@@ -122,6 +217,18 @@ export class InboxHomeHost {
 		return pins;
 	}
 	async select(file: string, rows: readonly { id: string; passive: boolean }[]): Promise<string[]> {
+		if (this.mode === "temporary_native_baseline") {
+			try {
+				const role = this.role(file);
+				if (!role) return rows.map((r) => r.id);
+				await this.refresh();
+				const ranks = this.nativeRanks(role, readHomeMessages(this.ports.roleMessagesFile));
+				return [...rows].sort((a, b) => (ranks.get(a.id) ?? Infinity) - (ranks.get(b.id) ?? Infinity)).map((r) => r.id);
+			} catch (error) {
+				console.error("HOME advisory selection unavailable; native order retained", error);
+				return rows.map((r) => r.id);
+			}
+		}
 		const role = this.role(file);
 		if (!role) return rows.map((r) => r.id);
 		await this.refresh();
@@ -145,7 +252,7 @@ export class InboxHomeHost {
 		session?: AgentSession,
 		message?: AgentMessage,
 	): Promise<void> {
-		if (!this.ready) return;
+		if (this.mode === "temporary_native_baseline" || !this.ready || this.ports.guard.state.status !== "ready") return;
 		const role = this.role(file);
 		if (!role) return;
 		await this.refresh();
@@ -178,6 +285,7 @@ export class InboxHomeHost {
 		}
 	}
 	async ended(file: string, outcome: "turn_completed" | "aborted", session: AgentSession): Promise<void> {
+		if (this.mode === "temporary_native_baseline") return;
 		const claim = this.active.get(file);
 		const role = this.role(file);
 		if (!claim || !role) return;
@@ -231,6 +339,7 @@ export class InboxHomeHost {
 		input: RoleMessageSendInput,
 		toolCallId: string,
 	): Promise<RoleMessageGuardSendResult | undefined> {
+		if (this.mode === "temporary_native_baseline") return undefined;
 		const pending = (this.replies.get(sender.file) ?? Promise.resolve())
 			.catch(() => {})
 			.then(() => this.replyInTurn(sender, input, toolCallId));
@@ -248,6 +357,12 @@ export class InboxHomeHost {
 	): Promise<RoleMessageGuardSendResult | undefined> {
 		const role = this.role(sender.file);
 		if (!role || role !== sender.role || input.kind !== "reply" || typeof input.replyTo !== "string") return undefined;
+		if (this.ports.guard.state.status !== "ready")
+			return {
+				ok: false,
+				error:
+					"Inbox reply held: E_RPI_UNKNOWN (approval guard unavailable; requests retained; guard recovery required)",
+			};
 		if (!this.ready) return { ok: false, error: "Inbox reply held: E_RPI_UNKNOWN (recovery not ready)" };
 		await this.landings.get(sender.file);
 		const original = this.ports.messages.byId(input.replyTo);
@@ -285,6 +400,7 @@ export function initializeInboxHome(
 			now: Date.now,
 		},
 		homes,
+		INSTALLED_HOME_INBOX_MODE,
 	);
 	configureInboxHome(host);
 	return host;
@@ -298,6 +414,13 @@ export function installHomeInboxBoundary(session: AgentSession): void {
 		landed: (id, message) => (service && file() ? service.landed(file()!, id, session, message) : Promise.resolve()),
 		ended: (outcome) => (service && file() ? service.ended(file()!, outcome, session) : Promise.resolve()),
 	});
+}
+export function homeInboxApprovalsUnavailable(): boolean {
+	return service?.mode === "temporary_native_baseline";
+}
+/** Ops #1180: resolves once the HOME inbox start attempt ended, or after its bound; never rejects. */
+export function homeInboxStarted(): Promise<void> {
+	return service ? service.whenStarted() : Promise.resolve();
 }
 export function homeInboxReply(
 	sender: RoleMessageSender,

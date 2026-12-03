@@ -1135,6 +1135,7 @@ export type FilePreviewMetadata = {
 };
 
 export type ClientCommand =
+	| import("./thinking-control-protocol.js").ThinkingClientCommand
 	/** frameHints (mobile-fixes): announce every big message first with `frame_hint`. */
 	| { type: "hello"; clientId: string; protocolVersion?: number; locale?: string; frameHints?: boolean }
 	/** mobile-fixes: "are you there?", answered at once with `pong` carrying the same id (the page came
@@ -1486,18 +1487,11 @@ export type ClientCommand =
 	 *  replies aren't stopped), pi's settings entries on `from` too, and older chats when they next
 	 *  open. dryRun only counts. Answered by thinking_all_chats_result. */
 	| { type: "thinking_all_chats"; from: string; to: string; dryRun?: boolean }
-	/** Bulk-switch thinking/effort level across chats in `scope` (default "all"). */
-	| { type: "set_thinking_all_chats"; level: string; scope?: BulkChatScope }
 	/** 设全局默认模型（"provider/id"）：无项目记忆的新项目回落到它（项目记忆优先）。
 	 *  服务端回 default_model 广播；pi 引擎专有。 */
 	| { type: "set_default_model"; modelId: string }
 	/** 清除全局默认模型（新项目回落到 SDK 默认）。 */
 	| { type: "clear_default_model" }
-	/** Set the default thinking/effort level for new chats and new task workers. */
-	| { type: "set_default_thinking"; level: string }
-	/** Clear the default thinking/effort level (fall back to model default). */
-	| { type: "clear_default_thinking" }
-	| { type: "set_thinking"; level: string }
 	| import("./effort-level-protocol.js").EffortLevelClientMessage
 	| import("./owner-question-protocol.js").OwnerAskClientCommand
 	/** fast-mode: turn the chat's "⚡ Fast" on/off (ChatGPT fast-mode models; pi chats only). */
@@ -2552,6 +2546,8 @@ export interface UiTouchSystemSummary {
 
 /** roles-overview: a task of a role's home queue. */
 export interface UiRoleTask extends UiOwnerWaitingOn {
+	/** Registry-resolved exact task incarnation: null = Project work; absent = unavailable/legacy. */
+	phaseId?: string | null;
 	/** Original proposal inputs, separate from plan approval. */
 	requester?: UiTaskRequester;
 	id: number;
@@ -2668,29 +2664,6 @@ export interface UiRoleTaskOwing {
 	due?: number;
 	reminders: number;
 	chain?: string[];
-}
-
-/** roles-panel: an initiative or project of the work registry (pi-work-management), as the Roles page shows it. */
-export interface UiWorkRecord {
-	id: string;
-	name: string;
-	lead: string;
-	status: "active" | "done" | "dropped";
-	/** Projects: the initiative it serves, or null (deliberately standalone). */
-	initiative?: string | null;
-	/** Its done-when items, and how many are marked met. */
-	items: number;
-	met: number;
-	/** roles-by-project G1: each item with its mark, registry order ([] = none; absent = older server). */
-	doneWhen?: import("./roles-board-protocol.js").UiWorkDoneWhenMark[];
-}
-
-/** roles-panel: the work registry's records (read only). */
-export interface UiWorkRecords {
-	initiatives: UiWorkRecord[];
-	projects: UiWorkRecord[];
-	/** It couldn't be read (the rest of the page still shows), or a change this app doesn't know was skipped. */
-	problem?: "unreadable" | "too-big" | "unknown-change";
 }
 
 /** initiatives-plan-data (Ops #223): one done-when item of an initiative or project, in its list order. */
@@ -4693,6 +4666,7 @@ export interface UiSettingsState {
 	subagentDefaultTemplates: string[];
 }
 export type ServerMessage =
+	| import("./lead-thinking.js").LeadThinkingResult
 	| CommandDispositionMsg
 	| import("./effort-level-protocol.js").EffortLevelServerMessage
 	| import("./owner-question-protocol.js").OwnerAskServerMessage

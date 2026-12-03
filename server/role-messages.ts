@@ -41,16 +41,7 @@
 // ---------------------------------------------------------------------------
 
 import { createHash, randomBytes } from "node:crypto";
-import {
-	appendFileSync,
-	chmodSync,
-	existsSync,
-	mkdirSync,
-	readFileSync,
-	renameSync,
-	statSync,
-	writeFileSync,
-} from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import {
 	eachLine,
 	eachLineWith,
@@ -62,7 +53,6 @@ import {
 export { eachLineWith, firstTextOf, transcriptHasRoleMessage } from "./role-message-transcript.js";
 import { peerNoteText, type PeerBlock } from "./peer-notes.js";
 import { peerDeliveryGate, settlePeerReceipt, type PeerDeliveryHost } from "./peer-note-delivery.js";
-import { dirname } from "node:path";
 
 import { stallHint, stallReplyRefusal, stallTopic } from "./stall-hints.js";
 import { checkInitiative } from "./decision-records.js";
@@ -85,6 +75,10 @@ import type { GuardPolicy } from "./role-message-guard-contract-v2.js";
 import { readQueueEntries } from "./queue-entries-tail.js";
 import { statusHint } from "./turn-status.js";
 import { parseRoleMessagesSource, pruneRoleMessages, roleMessageDroppedFacts } from "./role-messages-source.js";
+import { fileRoleMessagePersistence, type RoleMessagePersistence } from "./role-message-persistence.js";
+export type { RoleMessagePersistence } from "./role-message-persistence.js";
+import { roleMessageEvidenceText, roleMessageIdOf } from "./role-message-evidence.js";
+export { roleMessageIdOf } from "./role-message-evidence.js";
 import { ROLE_MESSAGES_KEEP, ROLE_REPORT_MAX_AGE_DAYS } from "./role-messages-source.js";
 export { readRoleMessagesSource, ROLE_MESSAGES_KEEP, ROLE_REPORT_MAX_AGE_DAYS } from "./role-messages-source.js";
 import { noRouteError, specialistRowOf, specialistStamp } from "./specialist-messages.js";
@@ -159,8 +153,6 @@ export const ROLE_CI_SENDER = { role: "app", title: "the CI watch", chat: "CI wa
 const REPORT_SETTLE_MS = 2 * 60_000;
 /** role-reports: no answer this long after delivery: recorded as none. */
 const REPORT_GIVE_UP_MS = 6 * HOUR_MS;
-
-const HEADER_RE = /^\[Role message (rm-[0-9a-f]{8}) /;
 
 /** The customType of an FYI added to a chat without a turn (host.note). */
 export const ROLE_MESSAGE_CUSTOM_TYPE = "role-message";
@@ -628,18 +620,6 @@ export function reportHeadings(text: string): { headings: boolean; missing: stri
 	return { headings: missing.length === 0, missing };
 }
 
-/** The role message id a user message's text starts with (any text: verify it with the store). */
-export function roleMessageIdOf(text: string): string | undefined {
-	const retry =
-		/^\[Unanswered from attempt [1-9][0-9]* — reply with message_role kind "reply", replyTo "(rm-[0-9a-f]{8})"\]\n/.exec(
-			text,
-		);
-	if (retry) return HEADER_RE.exec(text.slice(retry[0].length))?.[1] === retry[1] ? retry[1] : undefined;
-	return (
-		HEADER_RE.exec(text)?.[1] ?? /^Peer note from task #[^\n]+\n[^\n]+\n\[Peer note (pn-[0-9a-f]{16})\]/.exec(text)?.[1]
-	);
-}
-
 export function newRoleMessageId(taken: (id: string) => boolean): string {
 	for (;;) {
 		const id = `rm-${randomBytes(4).toString("hex")}`;
@@ -820,42 +800,6 @@ export async function taskChatFinished(file: string): Promise<boolean> {
 // The service
 // ---------------------------------------------------------------------------
 
-/** Internal synchronous I/O seam. The service still owns parsing, rotation, chain facts, notifications
- * and error handling. Production defaults to the same file operations/bytes; memory-only tests may omit
- * the unused disk copies. Not a policy, format, batching or restart/reload switch. */
-export interface RoleMessagePersistence {
-	read(file: string): string;
-	rename(from: string, to: string): void;
-	saveStore(file: string, data: unknown): void;
-	appendChains(file: string, facts: readonly unknown[]): void;
-	replaceChains(file: string, facts: readonly unknown[]): void;
-}
-
-const fileRoleMessagePersistence: RoleMessagePersistence = {
-	read: (file) => readFileSync(file, "utf8"),
-	rename: (from, to) => {
-		renameSync(from, to);
-	},
-	saveStore: (file, data) => {
-		mkdirSync(dirname(file), { recursive: true });
-		const tmp = `${file}.${process.pid}.tmp`;
-		writeFileSync(tmp, JSON.stringify(data), { mode: 0o600 });
-		chmodSync(tmp, 0o600);
-		renameSync(tmp, file);
-	},
-	appendChains: (file, facts) => {
-		mkdirSync(dirname(file), { recursive: true });
-		appendFileSync(file, facts.map((f) => `${JSON.stringify(f)}\n`).join(""), { mode: 0o600 });
-		chmodSync(file, 0o600);
-	},
-	replaceChains: (file, facts) => {
-		const tmp = `${file}.${process.pid}.tmp`;
-		writeFileSync(tmp, facts.map((f) => `${JSON.stringify(f)}\n`).join(""), { mode: 0o600 });
-		chmodSync(tmp, 0o600);
-		renameSync(tmp, file);
-	},
-};
-
 export class RoleMessages {
 	private data: StoreFile = { v: FILE_VERSION, paused: false, messages: [] };
 	private readonly inFlight = new Map<string, { idleSince?: number }>();
@@ -871,6 +815,29 @@ export class RoleMessages {
 	private changeTimer: ReturnType<typeof setTimeout> | null = null;
 	/** role-message-ladder: chain facts of records the store has dropped (see RoleMessageChainFact). */
 	private readonly chainMemory = new Map<string, RoleMessageDroppedFact>();
+	private nativeAdmission?: (sender: RoleMessageSender, input: RoleMessageSendInput) => string | undefined;
+	private persistenceUncertain = false;
+	private sourceSnapshot: string | undefined;
+	private readonly unconfirmedAdmissions = new Set<string>();
+
+	/** Exact last writer image, not an inference from timestamps or message IDs. */
+	nativeSourceCurrent(): boolean {
+		try {
+			return (
+				!this.persistenceUncertain &&
+				this.sourceSnapshot !== undefined &&
+				this.persistence.read(this.file) === this.sourceSnapshot
+			);
+		} catch {
+			return false;
+		}
+	}
+
+	/** Installed release-mode fence; runs synchronously at the native effect boundary. */
+	registerNativeAdmission(fence: (sender: RoleMessageSender, input: RoleMessageSendInput) => string | undefined): void {
+		if (this.nativeAdmission) throw new Error("native admission fence already installed");
+		this.nativeAdmission = fence;
+	}
 
 	constructor(
 		private readonly file: string,
@@ -963,6 +930,7 @@ export class RoleMessages {
 		}
 		try {
 			this.data = parseRoleMessagesSource(raw);
+			this.sourceSnapshot = raw;
 		} catch (err) {
 			// Kept aside, not dropped: the owner can still read it.
 			const aside = `${this.file}.bad-${this.now()}`;
@@ -975,7 +943,12 @@ export class RoleMessages {
 		}
 	}
 
-	private save(schedule: RoleMessageSchedule = inSchedulingContext): void {
+	private save(schedule: RoleMessageSchedule = inSchedulingContext): boolean {
+		if (this.nativeAdmission && !this.nativeSourceCurrent()) {
+			this.persistenceUncertain = true;
+			this.log("native source changed outside current writer; persistence held");
+			return false;
+		}
 		const keep = this.data.messages;
 		if (keep.length > ROLE_MESSAGES_KEEP) {
 			const { retained, dropped } = pruneRoleMessages(
@@ -991,10 +964,14 @@ export class RoleMessages {
 		}
 		try {
 			this.persistence.saveStore(this.file, this.data);
+			this.sourceSnapshot = JSON.stringify(this.data);
 		} catch (err) {
+			this.persistenceUncertain = true;
 			this.log(`couldn't save the store: ${(err as Error).message}`);
+			return false;
 		}
 		this.notify(schedule);
+		return true;
 	}
 
 	private notify(schedule: RoleMessageSchedule): void {
@@ -1151,7 +1128,7 @@ export class RoleMessages {
 		const id = roleMessageIdOf(text);
 		const r = id && sessionFile ? this.chainFact(id) : undefined;
 		if (!r?.hash || !r.target || !samePath(r.target, sessionFile!)) return 0;
-		return sha1(text) === r.hash ? r.chain : 0;
+		return sha1(roleMessageEvidenceText(text)) === r.hash ? r.chain : 0;
 	}
 
 	/** The record a user message in this chat is, when the store confirms it (same chat, same text). */
@@ -1160,7 +1137,7 @@ export class RoleMessages {
 		if (!id || !sessionFile) return undefined;
 		const r = this.byId(id);
 		if (!r?.hash || !r.target || !samePath(r.target, sessionFile)) return undefined;
-		return sha1(text) === r.hash ? r : undefined;
+		return sha1(roleMessageEvidenceText(text)) === r.hash ? r : undefined;
 	}
 
 	/** The page's card for a user message, when it is a role message the store confirms. */
@@ -1653,9 +1630,14 @@ export class RoleMessages {
 	/** message_role: check and store a message (the sender is the server's, never the model's). The native
 	 *  selected free-chain rule that the approval ladder replaces; kept for an unavailable guard. */
 	send(sender: RoleMessageSender, input: RoleMessageSendInput): RoleMessageSendResult {
+		if (this.persistenceUncertain)
+			return { ok: false, error: "Not sent: native persistence is uncertain; recovery required" };
+		const admission = this.nativeAdmission?.(sender, input);
+		if (admission) return { ok: false, error: admission };
 		const prepared = this.prepare(sender, input);
 		if (!prepared.ok) return prepared;
-		const chain = sender.handling > 0 ? sender.handling + 1 : 1;
+		const originalDepth = prepared.draft.replyTo ? (this.byId(prepared.draft.replyTo)?.chain ?? 0) : 0;
+		const chain = Math.max(sender.handling, originalDepth) + 1;
 		if (chain > this.policy.depth.unapprovedThrough) {
 			return {
 				ok: false,
@@ -1717,10 +1699,9 @@ export class RoleMessages {
 	/** role-message-ladder: store an admitted record and start its delivery. Idempotent by id: a record already
 	 *  here is confirmed, never stored twice. A preset target (a reply to the asking session) gets its delivery
 	 *  check fields here, so the receiving chat can prove it. */
-	admit(
-		input: RoleMessageRecord,
-		schedule: RoleMessageSchedule = inSchedulingContext,
-	): { ok: true; record: RoleMessageRecord; paused: boolean; targetChat: string } {
+	admit(input: RoleMessageRecord, schedule: RoleMessageSchedule = inSchedulingContext): RoleMessageSendResult {
+		if (this.persistenceUncertain || this.unconfirmedAdmissions.has(input.id))
+			return { ok: false, error: "Native admission unknown: persistence not confirmed; no resend" };
 		const existing = this.byId(input.id);
 		const targetChatOf = (r: RoleMessageRecord) =>
 			r.peer
@@ -1751,7 +1732,10 @@ export class RoleMessages {
 			// (step), so it is still delivered and gets its time.
 			if (original.state === "delivered") original.state = "replied";
 		}
-		this.save(schedule);
+		this.unconfirmedAdmissions.add(record.id);
+		if (!this.save(schedule))
+			return { ok: false, error: "Native admission unknown: persistence failed; no delivery acknowledged" };
+		this.unconfirmedAdmissions.delete(record.id);
 		this.log(
 			`${record.id} ${record.from.role} (${record.from.chat}) -> ${record.to.role} · ${record.kind}${record.replyTo ? ` to ${record.replyTo}` : ""}, chain ${record.chain}${record.forOwner ? ", for the owner" : ""}${record.guard ? `, approval ${record.guard.phase}` : ""}`,
 		);
@@ -1773,7 +1757,7 @@ export class RoleMessages {
 		if (!id) return { kind: "none" };
 		const r = this.chainFact(id);
 		if (!r?.hash) return { kind: "unknown", reason: "missing" };
-		if (sha1(text) !== r.hash) return { kind: "unknown", reason: "contradictory" };
+		if (sha1(roleMessageEvidenceText(text)) !== r.hash) return { kind: "unknown", reason: "contradictory" };
 		return { kind: "record", record: r, exactTarget: !!sessionFile && !!r.target && samePath(r.target, sessionFile) };
 	}
 
@@ -2029,6 +2013,7 @@ export class RoleMessages {
 		delivery: Pick<RoleMessageHost, "deliver" | "note"> = this.host,
 		resumeFile?: string,
 	): Promise<void> {
+		if (this.unconfirmedAdmissions.has(r.id)) return;
 		const now = this.now();
 		// Held while paused doesn't count: a held message gets a fresh day from the resume.
 		if (!r.peer && now - Math.max(r.at, this.data.resumedAt ?? 0) > ROLE_MESSAGE_GIVE_UP_MS) {

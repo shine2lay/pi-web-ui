@@ -30,7 +30,7 @@ export function sameTextHint(roles: readonly string[]): string {
 }
 
 export { MESSAGE_ROLE_TOOL_NAME };
-import { homeInboxReply } from "./inbox-home-host.js";
+import { homeInboxApprovalsUnavailable, homeInboxReply, homeInboxStarted } from "./inbox-home-host.js";
 
 /** Implemented by ClientSession (the chat this runtime belongs to). */
 export interface MessageRoleHost {
@@ -150,6 +150,8 @@ export function makeMessageRoleTool(host: MessageRoleHost): ToolDefinition {
 			),
 		}),
 		execute: async (_id, p, _signal, _onUpdate, _ctx) => {
+			if (homeInboxApprovalsUnavailable() && (p.approval !== undefined || p.grant !== undefined))
+				throw new Error("Temporary native baseline: advanced message approvals remain unavailable");
 			const service = host.service();
 			if (!service) throw new Error("Role messages aren't available in this app.");
 			const sender = host.sender();
@@ -197,6 +199,7 @@ export function makeMessageRoleTool(host: MessageRoleHost): ToolDefinition {
 				...(p.tags !== undefined ? { tags: p.tags } : {}),
 				...(p.confirmNewTag !== undefined ? { confirmNewTag: p.confirmNewTag } : {}),
 			};
+			if (!helperReply) await homeInboxStarted(); // Wait for the native HOME cutover after restart.
 			const inbox = helperReply
 				? await helperReply(p as RoleMessageSendInput, _id)
 				: await homeInboxReply(sender, { ...input, grant: p.grant } as RoleMessageSendInput, _id);

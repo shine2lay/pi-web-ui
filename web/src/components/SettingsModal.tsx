@@ -2436,20 +2436,20 @@ export function SettingsModal({
 								<ToggleRow
 									title={t("quietQueueWakes")}
 									tip={t("quietQueueWakesDesc")}
-									enabled={settings.quietQueueWakes ?? false}
-									onToggle={() => setPartial({ quietQueueWakes: !(settings.quietQueueWakes ?? false) })}
+									enabled={settings.quietQueueWakes ?? true}
+									onToggle={() => setPartial({ quietQueueWakes: !(settings.quietQueueWakes ?? true) })}
 								/>
 								<ToggleRow
 									title={t("quietStallPokes")}
 									tip={t("quietStallPokesDesc")}
-									enabled={settings.quietStallPokes ?? false}
-									onToggle={() => setPartial({ quietStallPokes: !(settings.quietStallPokes ?? false) })}
+									enabled={settings.quietStallPokes ?? true}
+									onToggle={() => setPartial({ quietStallPokes: !(settings.quietStallPokes ?? true) })}
 								/>
 								<ToggleRow
 									title={t("quietScheduledWakes")}
 									tip={t("quietScheduledWakesDesc")}
-									enabled={settings.quietScheduledWakes ?? false}
-									onToggle={() => setPartial({ quietScheduledWakes: !(settings.quietScheduledWakes ?? false) })}
+									enabled={settings.quietScheduledWakes ?? true}
+									onToggle={() => setPartial({ quietScheduledWakes: !(settings.quietScheduledWakes ?? true) })}
 								/>
 								<ToggleRow
 									title={t("ownerQuestionsViaCoo")}

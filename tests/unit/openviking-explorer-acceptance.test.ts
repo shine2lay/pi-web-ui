@@ -3,7 +3,7 @@
  * `.temper/features/openviking-dashboard/spec-explorer{,-writes,-build}.md` (architecture #541) before either
  * slice is built. Each test is named for its slice and marked `todo` so the suite stays green while it fails;
  * the slice that builds it removes `TODO` and turns it green, and may never weaken or delete an assertion.
- *   reads:  G2 tree, G3 note, G4 search, the owner check and the uri rule on read routes.
+ *   reads:  G2 tree, G3 note, G4 search and the uri rule on read routes.
  *   writes: G5 edit, G6 delete, undo, G7 change record and /audit.
  * Every refusal code of explorer-types.ts is named in at least one test title. No live daemon call anywhere.
  */
@@ -49,20 +49,7 @@ const edit = (x: ExplorerHarness, uri: string, content: string, opened = storeMo
 
 // ---------------------------------------------------------------- reads
 
-describe("reads: owner check and uri rule", () => {
-	it("reads: 403 OWNER_ONLY on every read route with a deny gate, before any daemon call", async () => {
-		const x = await start({ gate: "deny" });
-		for (const [method, path, body] of [
-			["GET", "/api/openviking/tree/roots"],
-			["GET", `/api/openviking/tree?uri=${q(PREFS)}`],
-			["GET", `/api/openviking/note?uri=${q(NOTE)}&level=full`],
-			["POST", "/api/openviking/search", { mode: "meaning", query: "money", roots: ALL_ROOTS }],
-		] as const) {
-			expectRefusal(await x.call(method, path, body), 403, "OWNER_ONLY");
-		}
-		expect(x.fake.calls).toEqual([]);
-	});
-
+describe("reads: uri rule", () => {
 	it("reads: 400 URI_INVALID and 400 URI_OUTSIDE_ROOTS on tree and note, nothing sent", async () => {
 		const x = await start();
 		expectRefusal(
@@ -514,24 +501,7 @@ describe("reads: G4 search", () => {
 
 // ---------------------------------------------------------------- writes
 
-describe("writes: owner check, uri rule, lock", () => {
-	it("writes: 403 OWNER_ONLY on edit, delete and undo with a deny gate; nothing sent, nothing logged", async () => {
-		const x = await start({ gate: "deny" });
-		expectRefusal(
-			await x.call("PUT", "/api/openviking/note", {
-				uri: NOTE,
-				content: "x",
-				opened_mod_time: new Date(NOW).toISOString(),
-			}),
-			403,
-			"OWNER_ONLY",
-		);
-		expectRefusal(await x.call("DELETE", `/api/openviking/note?uri=${q(NOTE)}`), 403, "OWNER_ONLY");
-		expectRefusal(await x.call("POST", "/api/openviking/undo", { operation_id: "op-1-00000000" }), 403, "OWNER_ONLY");
-		expect(x.fake.calls).toEqual([]);
-		expect(x.changelog()).toEqual([]);
-	});
-
+describe("writes: uri rule, lock", () => {
 	it("writes: 400 URI_INVALID / URI_OUTSIDE_ROOTS and 403 SETUP_FILE_LOCKED on edit and delete, store untouched", async () => {
 		const x = await start();
 		const opened = new Date(NOW).toISOString();

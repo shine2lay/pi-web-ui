@@ -1,13 +1,13 @@
 import { memo } from "react";
 import type { UiMessage } from "../types";
 import { useT } from "../i18n";
-import { messageRoleLabel, messageSender } from "../message-role-label";
+import { machineOriginOf, messageRoleLabel, messageSender } from "../message-role-label";
 import { asBash, asImage, asText, asThinking, asToolCall } from "./Message";
 import { isExportableMessage, toggleExportImageSelect, useExportImage } from "../export-image-state";
 
 import { parseSkillBlock } from "../skill-block";
 import { roleMessagePreview, roleMessageViewOf } from "../role-message-text";
-import { queueReportFold } from "../queue-report-fold";
+import { defaultFoldLine } from "../default-fold";
 import { roleMessageFrom, roleMessageKindWord } from "./RoleMessageRow";
 
 interface CollapsedMessageProps {
@@ -28,12 +28,16 @@ export const CollapsedMessage = memo(function CollapsedMessage({ message, onExpa
 	const exportSelected = exportImage.open && exportImage.selectedIds.includes(message.id);
 	const showExportCheck = exportImage.open && exportable;
 
-	// queue-fold (Ops #267): a queue report's row reads "Queue · <its first line>".
-	const queueLine = queueReportFold(message);
+	// queue-fold (Ops #267): a queue report's row reads "Queue · <its first line>"; a terminal-bash-done note
+	// (not-you-notices) reads its first line under its usual "Plugin · terminal-bash-done" label.
+	const fold = defaultFoldLine(message);
+	const queueLine = fold?.kind === "queue" ? fold.line : null;
+	const terminalDone = fold?.kind === "terminal-done";
+	const machine = machineOriginOf(message);
 	// Plain-text preview (first text block, first line, ~90 chars — no Markdown).
-	let preview = queueLine ?? "";
+	let preview = fold?.line ?? "";
 	for (const b of message.content) {
-		if (queueLine !== null) break;
+		if (fold) break;
 		const text = asText(b);
 		if (text && text.text.trim()) {
 			// Skill invocations collapse to a `skill:name · <args>` chip instead
@@ -83,6 +87,7 @@ export const CollapsedMessage = memo(function CollapsedMessage({ message, onExpa
 			className={`msg-collapsed${queueLine !== null ? " msg-queue-fold" : ""}${exportSelected ? " msg-export-selected" : ""}`}
 			data-msg-id={message.id}
 			data-queue-fold={queueLine !== null ? "" : undefined}
+			data-terminal-done={terminalDone ? "" : undefined}
 			title={`${t("expandMsg")} · ${preview || chips.join(" · ") || message.role}`}
 			onClick={() => onExpand(message.id)}
 			onKeyDown={(e) => {
@@ -104,14 +109,16 @@ export const CollapsedMessage = memo(function CollapsedMessage({ message, onExpa
 				/>
 			)}
 			<span
-				className={`msg-collapsed-role role-${queueLine !== null ? "queue" : message.role}`}
+				className={`msg-collapsed-role role-${queueLine !== null ? "queue" : machine ? "machine" : message.role}`}
 				title={queueLine !== null ? undefined : messageSender(message)?.login}
 			>
 				{queueLine !== null
 					? t("queueReportLabel")
-					: message.role === "custom" && message.customType === "file"
-						? t("attachment")
-						: messageRoleLabel(message, t)}
+					: terminalDone
+						? `${t("plugin")} · ${message.customType}`
+						: message.role === "custom" && message.customType === "file"
+							? t("attachment")
+							: messageRoleLabel(message, t)}
 			</span>
 			<span className="msg-collapsed-body">
 				{preview && <span className="msg-collapsed-preview">{preview}</span>}

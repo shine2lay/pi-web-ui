@@ -10,9 +10,10 @@ import type { AgentBeforeSettleEventResult, ExtensionAPI, SessionBoundaryDraft }
 import type { ChatSpeed, UiFastMode } from "./protocol.js";
 
 export const FAST_MODE_PROVIDER = "openai-codex";
+const ULTRAFAST_MODELS: readonly string[] = ["gpt-6-astra", "gpt-6.2-astra"];
 export const FAST_MODE_MODELS: readonly string[] = [
 	"gpt-6.1-sol",
-	"gpt-6-astra",
+	...ULTRAFAST_MODELS,
 	"gpt-6-sol",
 	"gpt-6-luna",
 	"gpt-5.6-sol",
@@ -57,7 +58,7 @@ export function fastModeSupported(model: ModelLike): boolean {
 	return model?.provider === FAST_MODE_PROVIDER && typeof model.id === "string" && FAST_MODE_MODELS.includes(model.id);
 }
 export function ultrafastSupported(model: ModelLike): boolean {
-	return model?.provider === FAST_MODE_PROVIDER && model.id === "gpt-6-astra";
+	return model?.provider === FAST_MODE_PROVIDER && typeof model.id === "string" && ULTRAFAST_MODELS.includes(model.id);
 }
 export function speedSupported(model: ModelLike, mode: ChatSpeed): boolean {
 	return fastModeSupported(model) && (mode !== "ultrafast" || ultrafastSupported(model));
@@ -65,7 +66,7 @@ export function speedSupported(model: ModelLike, mode: ChatSpeed): boolean {
 export function fastTierFor(modelId: string, mode: ChatSpeed = "fast"): "priority" | "ultrafast" | undefined {
 	if (!FAST_MODE_MODELS.includes(modelId)) return undefined;
 	if (mode === "fast") return "priority";
-	return mode === "ultrafast" && modelId === "gpt-6-astra" ? "ultrafast" : undefined;
+	return mode === "ultrafast" && ULTRAFAST_MODELS.includes(modelId) ? "ultrafast" : undefined;
 }
 
 /** A malformed explicit mode never falls through to legacy on=true. Latest entry wins. */

@@ -72,6 +72,8 @@ describe("Ops108 baseline", () => {
 		// (plugins/telegram/web-only.mjs, imported); its diff changes only telegram_send's execute signature, its notify
 		// call and its isError line; no Ops108 routing line (replyMayGoToTelegram, createChat, onRoleTurnEnd) changed.
 		// Was fc40ca09….
-		expect(sha("plugins/telegram/index.mjs")).toBe("3a69cbf707d4784b079b5c2601f9f8b14db92635360f33f79ac77f6719bb9024");
+		// piWorks: only a personally bound reply to a stored bot message may be captured before the old offset commit.
+		// The existing role chat/turn routing functions are unchanged; see piworks-telegram.test.ts.
+		expect(sha("plugins/telegram/index.mjs")).toBe("9cb8028a25abf377f5de704f28f2a92b83b0343cc0ae6ec69412faa9b71ac2ca");
 	});
 });

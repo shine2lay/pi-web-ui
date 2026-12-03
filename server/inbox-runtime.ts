@@ -66,6 +66,13 @@ export type InboxRead = { status: "ok"; items: InboxView[] } | { status: "unknow
 export type InboxClaim = { key: string; session: string } & InboxFence;
 export type InboxClaimResult = InboxClaim | { code: string } | { skipped: true };
 
+export function compareInboxPriority(
+	a: Pick<InboxView, "effectivePriority" | "at" | "key">,
+	b: Pick<InboxView, "effectivePriority" | "at" | "key">,
+): number {
+	return a.effectivePriority.localeCompare(b.effectivePriority) || a.at - b.at || a.key.localeCompare(b.key);
+}
+
 /** Constructor captures ports only. Helpers and native task effects are not activated here. */
 export class InboxRuntime {
 	private readonly ledger: InboxLedger;
@@ -99,9 +106,7 @@ export class InboxRuntime {
 						item.lifecycle.effect = { ...item.lifecycle.effect, status: "accepted", resultRef: accepted.resultRef };
 					return item;
 				});
-			items.sort(
-				(a, b) => a.effectivePriority.localeCompare(b.effectivePriority) || a.at - b.at || a.key.localeCompare(b.key),
-			);
+			items.sort(compareInboxPriority);
 			return { status: "ok", items };
 		} catch (error) {
 			return { status: "unknown", source: "role-messages", reason: (error as Error).message };

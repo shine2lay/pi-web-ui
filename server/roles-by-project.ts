@@ -45,6 +45,7 @@ const PICKED = [
 	"finishedAt",
 	"doneSummary",
 	"stuck",
+	"phaseId",
 ] as const satisfies readonly (keyof UiBoardTask)[];
 
 const refOf = (t: UiRoleTask) => `${t.role ?? ""} #${t.id}`;

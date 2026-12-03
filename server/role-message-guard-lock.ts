@@ -87,6 +87,12 @@ export class GuardFileLock {
 
 	constructor(private readonly o: GuardFileLockOptions) {}
 
+	/** Read-only ownership identity; never grants authority over a held transaction. */
+	ownershipToken(): string | null {
+		if (this.lockLost() || !this.lockHeld) return null;
+		return `${this.lockHeld.dev}:${this.lockHeld.ino}:${this.lockHeld.pid}`;
+	}
+
 	/** Read-only preflight before takeLock(); the caller creates the directory first. */
 	check(): string | null {
 		this.lockPath = join(this.o.dir, "lock");

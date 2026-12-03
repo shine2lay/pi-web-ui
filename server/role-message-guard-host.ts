@@ -17,6 +17,7 @@
 // ---------------------------------------------------------------------------
 
 import { AsyncLocalStorage } from "node:async_hooks";
+import { HOST_ACTOR } from "./role-message-guard-host-actor.js";
 import { randomUUID } from "node:crypto";
 import {
 	appendFileSync,
@@ -1013,6 +1014,15 @@ export class RoleMessageGuardHost {
 			identityRevision: this.revision(def),
 		};
 	}
+	/** Native baseline proof only: owning the writer does not resolve its held operation. */
+	nativeWriterToken(): string | null {
+		return this.lock.ownershipToken();
+	}
+	nativeActorCurrent(sender: RoleMessageSender): boolean {
+		const actor = this.senderActor(sender);
+		return !!actor && this.actorCurrent(actor);
+	}
+
 	private senderActor(sender: RoleMessageSender): GuardActor | null {
 		const g = sender.guard;
 		if (!g) return null;
@@ -2459,17 +2469,6 @@ export class RoleMessageGuardHost {
 		};
 	}
 }
-
-/** E's own maintenance identity (never a role; never accepted as a sender). */
-const HOST_ACTOR: GuardActor = {
-	role: "pi-web-ui",
-	sessionFile: "/pi-web-ui/role-message-guard/host",
-	sessionId: "host",
-	runtimeIncarnation: "host",
-	task: { kind: "other", bindingId: "host" },
-	currentHome: false,
-	identityRevision: "host",
-};
 
 function outcomeId(res: unknown): string {
 	const r = res as GuardResult;

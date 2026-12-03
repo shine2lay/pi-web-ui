@@ -44,7 +44,7 @@ headings/buttons. Reuse pi-web-ui's established light/dark themes and design tok
 
 Live; loading; memory down with any retained snapshot labelled and editing off; no search results
 with alternate-method/scope recovery; empty department; missing folder summary; confirmation;
-Undo; failed save retaining the draft and offering retry; owner checking and passkey sign-in.
+Undo; failed save retaining the draft and offering retry. No passkey (Ops #1236).
 See [design.md](design.md) for the delivered state's presentation.
 
 ## Acceptance Checks

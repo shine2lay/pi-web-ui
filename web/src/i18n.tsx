@@ -880,6 +880,14 @@ export const en = {
 	"role.bash": "Terminal",
 	"role.branch": "Branch summary",
 	"role.compaction": "Context compacted",
+	// not-you-notices: a user message the app or a script wrote names its source instead of "You".
+	"origin.scheduled": "Scheduled task",
+	"origin.queue": "Queue",
+	"origin.role": "Role message",
+	"origin.board": "Board",
+	"origin.system": "System",
+	"origin.stall": "Stall check",
+	"origin.restart": "Restart notice",
 
 	/* welcome / message list */
 	directory: "Directory",

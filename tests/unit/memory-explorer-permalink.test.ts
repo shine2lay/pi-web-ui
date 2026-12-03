@@ -14,7 +14,6 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { MemoryExplorerPage } from "../../web/src/components/MemoryExplorerPage.js";
-import type { OwnerWebAuthn } from "../../web/src/memory-explorer/owner-session.js";
 import { memoryCase } from "../lib/department-specialists-memory-cases.js";
 import { byRole, click, flush, oneByRole, text } from "./memory-explorer/explorer-dom.js";
 import { type ExplorerHarness, explorerHarness } from "./openviking-explorer-harness.js";
@@ -40,11 +39,6 @@ afterAll(() => {
 	if (sharedAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
 	else process.env.PI_CODING_AGENT_DIR = sharedAgentDir;
 });
-
-const webauthn: OwnerWebAuthn = {
-	register: vi.fn(async () => ({ id: "n" })),
-	authenticate: vi.fn(async () => ({ id: "c" })),
-};
 
 interface Served {
 	x: ExplorerHarness;
@@ -108,9 +102,7 @@ async function openLink(server: Served, raw: string): Promise<HTMLElement> {
 	document.body.appendChild(container);
 	const root = createRoot(container);
 	mounted = { container, root };
-	await act(async () =>
-		root.render(createElement(MemoryExplorerPage, { active: true, fetch: server.fetch, webauthn })),
-	);
+	await act(async () => root.render(createElement(MemoryExplorerPage, { active: true, fetch: server.fetch })));
 	await settled();
 	return container;
 }
@@ -134,14 +126,17 @@ const toggleOf = (page: HTMLElement, name: string) =>
 	) ?? null;
 const isOpen = (page: HTMLElement, name: string) => toggleOf(page, name)?.getAttribute("aria-expanded") === "true";
 const current = (page: HTMLElement) =>
-	[...tree(page).querySelectorAll('[data-tree-row][aria-current="true"]')].map((r) => text(r));
+	[...tree(page).querySelectorAll('[data-tree-row][aria-current="true"]')].map((r) => text(r.querySelector("button")));
 
 describe("leaf link: opens the note with its place in the tree open (§5l.17)", () => {
 	it("a memory leaf: the note reads, Architecture -> Specialists -> sre-1 open with no tap; reload does it again", async () => {
 		const server = await served();
 		let page = await openLink(server, link(SRE_MEMORY));
 		expect(text(reader(page))).toContain("SRE memory text");
-		for (const row of ["Architecture", "Specialists", "sre-1"]) expect(isOpen(page, row), row).toBe(true);
+		await vi.waitFor(async () => {
+			await flush();
+			for (const row of ["Architecture", "Specialists", "sre-1"]) expect(isOpen(page, row), row).toBe(true);
+		});
 		expect(isOpen(page, "dba-2")).toBe(false);
 		expect(server.noteUris()).toContain(SRE_MEMORY);
 
@@ -312,9 +307,7 @@ describe("leaf link: a late answer never wins (§5l clarification)", () => {
 		const server = await served();
 		await openLink(server, link(SRE_MEMORY));
 		const { root } = mounted as { root: Root };
-		await act(async () =>
-			root.render(createElement(MemoryExplorerPage, { active: false, fetch: server.fetch, webauthn })),
-		);
+		await act(async () => root.render(createElement(MemoryExplorerPage, { active: false, fetch: server.fetch })));
 		const url = new URL(window.location.href);
 		expect(url.searchParams.get("uri")).toBeNull();
 		expect(url.searchParams.get("view")).toBeNull();

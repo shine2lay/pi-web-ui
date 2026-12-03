@@ -167,11 +167,6 @@ await sleep(1500);
 // status bar, so it is closed before anything is measured.
 await page.evaluate(() => document.querySelector(".modal-backdrop .modal-close")?.click());
 await sleep(400);
-// Memory opens only with the owner's passkey: "Not now" leaves the signed-out page to measure.
-await page.evaluate(() =>
-	[...document.querySelectorAll(".mx-scrim button")].find((b) => b.textContent?.trim() === "Not now")?.click(),
-);
-await sleep(400);
 
 /** Control: with the pane's scroll box taken away, the overlap QA reported must be caught. */
 const planted = await page.addStyleTag({ content: NO_SCROLL_BOX });
