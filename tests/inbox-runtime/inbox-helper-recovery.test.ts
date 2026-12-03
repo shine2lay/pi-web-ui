@@ -99,6 +99,33 @@ it("HOME can take over a helper with no effect but skips an acceptance critical 
 	expect(await w.h.runtime.claim(w.h.key, { kind: "home", role: "beta", session: B })).toHaveProperty("leaseId");
 	expect(() => w.h.runtime.requireCurrent(w.claim)).toThrow("E_RPI_STALE_LEASE");
 });
+it("qualified no-effect recovery preserves helper eligibility and permits a fresh fenced same-intent attempt", async () => {
+	const w = await world();
+	const accept = w.port.accept;
+	w.port.accept = async () => {
+		throw new Error("before card append");
+	};
+	await expect(taskInboxHelper(w.h.runtime, w.claim, plan, "operation")).rejects.toThrow("before card append");
+	const restarted = new InboxRuntime(w.h.runtime.ports);
+	await restarted.recover();
+	const read = restarted.read("beta");
+	if (read.status !== "ok") throw new Error("unknown view");
+	expect(read.items[0].route).toBe("helper_eligible");
+	expect(read.items[0].lifecycle).toMatchObject({ state: "open", lease: null, receipt: { semantic: null } });
+	const next = claimOf(await restarted.claim(w.h.key, { kind: "helper", role: "beta", session: chat("retry-helper") }));
+	w.port.accept = accept;
+	expect(await restarted.task(next, plan, "not-a-new-operation")).toMatchObject({
+		status: "accepted",
+		replyOwed: true,
+	});
+	await expect(restarted.task(w.claim, plan, "late-old-helper")).rejects.toThrow("E_RPI_STALE_LEASE");
+	const intents = restarted
+		.audit("beta", "beta")
+		.filter((line) => line.op === "effect_intent" && line.effect === "task");
+	expect(intents.map((line) => (line.op === "effect_intent" ? line.opRef : ""))).toEqual(["operation", "operation"]);
+	expect(w.f.home.state().tasks).toHaveLength(1);
+	expect(w.h.w.rm.byId(w.h.id)?.replyId).toBeUndefined();
+});
 it("unknown task journal holds recovery and cannot be treated as a reply receipt", async () => {
 	const w = await world();
 	w.port.accept = async () => {

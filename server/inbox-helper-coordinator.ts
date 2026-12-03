@@ -70,12 +70,26 @@ export function taskInboxHelper(
 		if (!queue || !opRef) return refused("E_RPI_UNKNOWN");
 		const source = runtime.ports.messages.byId(item.source.ref);
 		if (!source || !["question", "request", "reply"].includes(source.kind)) return refused("E_RPI_TARGET");
-		const previous = context.lines().find((line) => line.op === "effect_intent" && line.effect === "task");
+		const intents = context.lines().filter((line) => line.op === "effect_intent" && line.effect === "task");
+		const previous = intents.at(-1);
+		let recoveredAttempt = false;
 		const card = await queue.find(opKey);
 		context.current(claim);
 		if (previous?.op === "effect_intent") {
-			if (previous.leaseId !== claim.leaseId || previous.epoch !== claim.epoch)
-				return refused("E_RPI_CONFLICT", card?.queuedTask);
+			if (previous.leaseId !== claim.leaseId || previous.epoch !== claim.epoch) {
+				recoveredAttempt =
+					!card &&
+					context
+						.lines()
+						.some(
+							(line) =>
+								line.op === "attempt" &&
+								line.leaseId === previous.leaseId &&
+								line.epoch === previous.epoch &&
+								line.cause === "no_effect",
+						);
+				if (!recoveredAttempt) return refused("E_RPI_CONFLICT", card?.queuedTask);
+			}
 			if (previous.payloadSha256 !== payloadSha256) {
 				context.append({ op: "conflict", seenHash: payloadSha256 });
 				return refused("E_RPI_CONFLICT", card?.queuedTask);
@@ -99,14 +113,14 @@ export function taskInboxHelper(
 		if (context.lines().some((line) => line.op === "effect_done" && line.effect === "task" && line.opKey === opKey))
 			return refused("E_RPI_UNKNOWN"); // A recorded acceptance plus missing journal receipt is not fresh absence.
 		if (item.lifecycle.effect && item.lifecycle.effect.kind !== "task") return refused("E_RPI_EFFECT_PENDING");
-		if (!previous)
+		if (!previous || recoveredAttempt)
 			context.append({
 				op: "effect_intent",
 				...claimFence(claim),
 				effect: "task",
 				opKey,
 				payloadSha256,
-				opRef,
+				opRef: previous?.op === "effect_intent" ? previous.opRef : opRef,
 			});
 		const effectId = inboxEffectId(opKey, claim);
 		const result = await queue.accept(

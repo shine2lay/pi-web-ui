@@ -26,10 +26,17 @@ export async function reconcileInboxTask(
 			});
 			return "done";
 		}
-		// Qualified absence is not permission to rebind an orphan's credentials to a new helper.
+		// Qualified no-effect recovery ends this attempt, not the item's helper eligibility.
+		// This durable recovery fact may authorize a fresh fenced attempt; old credentials never revive.
 		if (orphaned) {
+			context.append({
+				op: "attempt",
+				...fence,
+				n: item.lifecycle.attempts + 1,
+				outcome: "turn_ended_unanswered",
+				cause: "no_effect",
+			});
 			context.append({ op: "refusal", ...fence, code: "E_RPI_NOT_ACCEPTED" });
-			context.append({ op: "release", ...fence, reason: "needs_home", need: "check" });
 		}
 		return "open";
 	} catch {
