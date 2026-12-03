@@ -6833,7 +6833,7 @@ export class ClientSession {
 	 */
 	async openTaskChat(
 		o: QueueChatStart,
-		prepared?: { sessionManager: SessionManager; tools: readonly string[]; onSession?: (session: AgentSession) => void },
+		prepared?: import("./inbox-helper-launch.js").PreparedHelperChat,
 	): Promise<{ sessionFile: string; conversationId: string; started: Promise<void> }> {
 		if (this.quiesceBlocked()) throw new Error("the server is shutting down");
 		const conversationId = this.nextConversationId();
@@ -6954,8 +6954,27 @@ export class ClientSession {
 		// while this one is still in the add-ons' step; a message on its way keeps the chat open
 		// (displaceActive, blankHoldOf).
 		const started = startTaskChat({
-			send: (taskStart) => this.prompt(o.prompt, undefined, false, undefined, { taskStart }),
-			ranTurn: () => session.isStreaming || session.messages.length > before,
+			send: (taskStart) =>
+				this.prompt(
+					o.prompt,
+					undefined,
+					false,
+					undefined,
+					prepared
+						? {
+								taskStart: {
+									...taskStart,
+									gate: (disposition) => {
+										prepared.accepted(disposition);
+										taskStart.gate(disposition);
+									},
+									givenUp: () => taskStart.givenUp() ?? (prepared.current() ? undefined : "E_RPI_STALE_LEASE"),
+								},
+								textCurrent: prepared.current,
+							}
+						: { taskStart },
+				),
+			ranTurn: () => !prepared && (session.isStreaming || session.messages.length > before),
 		}).then(
 			() => {
 				conv.listed = true;
@@ -9279,7 +9298,9 @@ export class ClientSession {
 			const manager = conv.session.sessionManager;
 			const helper = verifiedInboxHelperIdentity(manager.getSessionId(), manager.getBranch());
 			if (helper) return uiChatIdentity(helper.role, identities);
-		} catch { return undefined; } // Stale helper authority never falls back to cached/plain role.
+		} catch {
+			return undefined;
+		} // Stale helper authority never falls back to cached/plain role.
 		let onBranch = conv.identityCache?.onBranch;
 		let file: string | undefined;
 		try {
@@ -12311,7 +12332,9 @@ export class ClientSession {
 			...(opts?.sentBy ? { sentBy: opts.sentBy } : {}),
 			...(opts?.lateText && opts.source === "extension"
 				? { lateText: opts.lateText, textCurrent: opts.textCurrent }
-				: {}),
+				: opts?.taskStart && opts.textCurrent
+					? { textCurrent: opts.textCurrent }
+					: {}),
 			deferred: false,
 			handedOver: false,
 			admission: takePromptAdmission(conv),

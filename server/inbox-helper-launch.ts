@@ -1,12 +1,20 @@
 import { SessionManager, type AgentSession } from "@earendil-works/pi-coding-agent";
 import type { QueueChatStart } from "./queue-host.js";
 import type { InboxHelperLaunch } from "./inbox-helper-host.js";
-import type { TaskStartHooks } from "./task-chat-start.js";
+import type { StartDisposition, TaskStartHooks } from "./task-chat-start.js";
+
+export interface PreparedHelperChat {
+	sessionManager: SessionManager;
+	tools: readonly string[];
+	onSession?: (session: AgentSession) => void;
+	current(): boolean;
+	accepted(disposition: StartDisposition): void;
+}
 
 export interface HelperLaunchClient {
 	openTaskChat(
 		options: QueueChatStart,
-		prepared: { sessionManager: SessionManager; tools: readonly string[]; onSession?: (session: AgentSession) => void },
+		prepared: PreparedHelperChat,
 	): Promise<{ sessionFile: string; conversationId: string; started: Promise<void> }>;
 }
 export interface HelperLaunchPorts {
@@ -77,6 +85,13 @@ export class InboxHelperLauncher {
 				{
 					sessionManager: allocated.manager,
 					tools: binding.seal.tools,
+					current: () => hooks.givenUp() === undefined,
+					accepted: (disposition) => {
+						if (disposition === "handled" || started) return;
+						hooks.gate(disposition);
+						started = true;
+						notifyEnd();
+					},
 					onSession: (session) => {
 						unsubscribe = session.subscribe((event) => {
 							if (event.type !== "agent_end" || ended) return;
@@ -89,9 +104,7 @@ export class InboxHelperLauncher {
 			);
 			if (opened.sessionFile !== binding.sessionFile) throw new Error("E_RPI_HELPER_ENTRY");
 			await opened.started;
-			hooks.gate("started");
-			started = true;
-			notifyEnd(); // Even a fast turn ending before launch returns follows preflight acceptance.
+			if (!started) throw new Error("E_RPI_UNKNOWN: native preflight not acknowledged");
 			this.allocated.delete(binding.sessionFile);
 		} catch (failure) {
 			unsubscribe?.();

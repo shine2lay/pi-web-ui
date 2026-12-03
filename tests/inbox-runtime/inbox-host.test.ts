@@ -258,6 +258,21 @@ it("C-HSPAWN-2 idle HOME and one request writes no helper entries", async () => 
 	expect(f.sessions.size).toBe(0);
 	expect(f.h.runtime.audit("beta", "beta")).toHaveLength(0);
 });
+it("pending native preflight refuses after deliberate HOME takeover without releasing HOME's lease", async () => {
+	const f = await hostFixture();
+	const observations: (string | undefined)[] = [];
+	f.ports.launch = async (_binding, hooks) => {
+		observations.push(hooks.givenUp());
+		await f.h.runtime.claim(f.h.key, { kind: "home", role: "beta", session: B });
+		observations.push(hooks.givenUp());
+		throw new Error("native freshness refused");
+	};
+	expect(await f.host.admit({ role: "beta", homeChat: B, homeWorking: true, k: 3 })).toEqual([]);
+	expect(observations).toEqual([undefined, "E_RPI_STALE_LEASE"]);
+	const lines = f.h.runtime.audit("beta", "beta");
+	expect(lines.filter((line) => line.op === "release")).toHaveLength(0);
+	expect(lines.filter((line) => line.op === "claim").at(-1)).toMatchObject({ holder: { kind: "home", session: B } });
+});
 it("C-HSPAWN-13 launch failure releases claim and records crashed/spawn_failed", async () => {
 	caseOf("helper", "C-HSPAWN-13");
 	const f = await hostFixture();

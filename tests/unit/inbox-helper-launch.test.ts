@@ -59,6 +59,9 @@ it.each(["early", "late"])("launch keeps SDK identity/seal and reports %s turn c
 						/* assertion below reports only a boolean */
 					}
 					expect(encoded).toBe(true);
+					expect(prepared.current()).toBe(true);
+					prepared.accepted("handled");
+					prepared.accepted("started");
 					return { sessionFile, conversationId: "fixture", started: Promise.resolve() };
 				},
 			};

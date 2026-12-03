@@ -358,17 +358,32 @@ export class InboxHelperHost {
 					send: (hooks) =>
 						this.ports.launch(launch, {
 							...hooks,
+							givenUp: () => {
+								try {
+									this.requireCurrent(claim);
+								} catch {
+									return "E_RPI_STALE_LEASE";
+								}
+								return hooks.givenUp();
+							},
 							ended: (refusal) => {
 								record.turnEnded = true;
 								hooks.ended(refusal);
 							},
 						}),
-					ranTurn: () => this.ports.working(allocated.sessionId),
+					ranTurn: () => false, // Only the native acceptance callback qualifies helper transport.
 				});
 				launched.push(launch);
 			} catch {
 				await this.ports.runtime.coordinate(item.key, async (context) => {
-					const current = context.current(claim);
+					let current;
+					try {
+						current = context.current(claim);
+					} catch (failure) {
+						if (failure instanceof Error && ["E_RPI_STALE_LEASE", "E_RPI_ALREADY_REPLIED"].includes(failure.message))
+							return;
+						throw failure;
+					}
 					context.append({ op: "release", leaseId: claim.leaseId, epoch: claim.epoch, reason: "spawn_failed" });
 					context.append({
 						op: "attempt",

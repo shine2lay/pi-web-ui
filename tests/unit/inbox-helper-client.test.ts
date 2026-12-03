@@ -10,7 +10,7 @@ it("same-role helpers use distinct native clients and overlap without the shared
 	const together = new Promise<void>((resolve) => {
 		release = resolve;
 	});
-	const prepared = { sessionManager: {} as never, tools: ["read"] };
+	const prepared = { sessionManager: {} as never, tools: ["read"], current: () => true, accepted: () => {} };
 	const options = { cwd: "/fixture", name: "helper", prompt: "", entries: [] };
 	const host: InboxHelperClientHost = {
 		async withQueueClient<T>(clientId: string, action: (client: HelperLaunchClient) => Promise<T>) {
@@ -45,7 +45,7 @@ it("client identifiers cannot collide across role/session separators", () => {
 			throw new Error("fixture stopped");
 		},
 	};
-	const prepared = { sessionManager: {} as never, tools: [] };
+	const prepared = { sessionManager: {} as never, tools: [], current: () => true, accepted: () => {} };
 	const options = { cwd: "/fixture", name: "helper", prompt: "", entries: [] };
 	return Promise.all([
 		expect(inboxHelperClient(host, "a:b", "c").openTaskChat(options, prepared)).rejects.toThrow("fixture stopped"),
