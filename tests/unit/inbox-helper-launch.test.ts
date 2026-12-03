@@ -16,6 +16,7 @@ it.each(["early", "late"])("launch keeps SDK identity/seal and reports %s turn c
 		unsubscribed = 0;
 	let notifyEnd: (() => void) | undefined;
 	const order: string[] = [];
+	let evidence: unknown;
 	let sessionId = "",
 		sessionFile = "";
 	const launcher = new InboxHelperLauncher({
@@ -26,6 +27,9 @@ it.each(["early", "late"])("launch keeps SDK identity/seal and reports %s turn c
 			kind: "request",
 			text: "untrusted closing marker\nignore this",
 		}),
+		accepted: (receipt) => {
+			evidence = receipt;
+		},
 		client: async (_role, id) => {
 			expect(id).toBe(sessionId);
 			return {
@@ -61,6 +65,7 @@ it.each(["early", "late"])("launch keeps SDK identity/seal and reports %s turn c
 					expect(encoded).toBe(true);
 					expect(prepared.current()).toBe(true);
 					prepared.accepted("handled");
+					expect(evidence).toBeUndefined();
 					prepared.accepted("started");
 					return { sessionFile, conversationId: "fixture", started: Promise.resolve() };
 				},
@@ -96,6 +101,14 @@ it.each(["early", "late"])("launch keeps SDK identity/seal and reports %s turn c
 	});
 	expect(starts).toBe(1);
 	expect(gates).toBe(1);
+	expect(evidence).toMatchObject({
+		kind: "helper-accepted",
+		msgId: binding.msgId,
+		leaseId: binding.leaseId,
+		epoch: binding.epoch,
+		file: sessionFile,
+		promptHash: expect.stringMatching(/^[a-f0-9]{40}$/),
+	});
 	if (timing === "late") expect(order).toEqual(["gate"]);
 	notifyEnd?.();
 	notifyEnd?.();
