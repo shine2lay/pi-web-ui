@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
 import {
 	createPluginHostApi,
 	getPluginApiCaller,
@@ -16,6 +17,8 @@ import {
 	type PluginStartOwner,
 } from "../../web/src/plugin-start-checkpoint";
 import { computePluginStartRecoveryView } from "../../web/src/use-plugin-start-recovery";
+
+afterEach(() => vi.useRealTimers());
 
 function memoryStorage(opts?: {
 	quotaAt?: number;
@@ -404,8 +407,14 @@ describe("W2 legacy plugin startChat host integration (#570 + #584)", () => {
 		});
 		if (!ownerRes.ok) throw new Error("expected owner");
 
+		vi.useFakeTimers();
+		let finish!: () => void;
+		const finished = new Promise<void>((resolve) => (finish = resolve));
 		const admitted: unknown[] = [];
 		const api = createPluginHostApi({
+			onStartChatChange: () => {
+				if (api.startChatIssues?.().some((issue) => issue.code === "continuation-failed")) finish();
+			},
 			send: (msg) => {
 				if (msg.type === "set_cwd") {
 					// Simulate conversation/session drifting while set_cwd is in flight for newChat:false.
@@ -413,7 +422,7 @@ describe("W2 legacy plugin startChat host integration (#570 + #584)", () => {
 						cwd = msg.path;
 						convId = "c-drifted";
 						sessionId = "s-drifted";
-					}, 2);
+					}, 26); // Deliberately later than the old 25ms observation, before the 30ms deadline.
 				}
 				return true;
 			},
@@ -430,12 +439,19 @@ describe("W2 legacy plugin startChat host integration (#570 + #584)", () => {
 			timeoutMs: 30,
 			admitPrompt: async (msg) => {
 				admitted.push(msg);
+				finish(); // Also wake on forbidden admission, so the safety assertion fails rather than hanging.
 				return true;
 			},
 		});
 
 		expect(api.startChat({ prompt: UNTRIMMED_PROMPT, cwd: "/workspace/b", newChat: false })).toBe(true);
-		await new Promise((r) => setTimeout(r, 25));
+		await vi.runAllTimersAsync();
+		await finished; // The host has recorded the failure, not merely accepted startChat.
+		expect({ cwd, convId, sessionId }).toEqual({
+			cwd: "/workspace/b",
+			convId: "c-drifted",
+			sessionId: "s-drifted",
+		});
 
 		// Prompt must NOT be sent into the drifted conversation/session.
 		expect(admitted).toHaveLength(0);
