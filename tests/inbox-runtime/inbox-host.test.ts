@@ -26,6 +26,7 @@ import { fixture as queueFixture, plan } from "./inbox-queue-fixture.js";
 import { makeMessageRoleTool } from "../../server/role-message-tool.js";
 import { makeInboxReleaseTool } from "../../server/inbox-helper-release-tool.js";
 import { InboxHelperController } from "../../server/inbox-helper-controller.js";
+import { selectHelperHomeHandoff } from "../../server/inbox-helper-handoff.js";
 import { configuredHelperAdmission } from "../../server/inbox-helper-policy.js";
 import { defaultSettings, parseRoleConfig } from "../../server/identity-config.js";
 import { installQueueHost, type QueueHostImpl } from "../../server/queue-host.js";
@@ -512,6 +513,25 @@ it("changed canonical HOME fences the helper without rebinding its original jour
 	expect(() => f.host.inboxHelperBinding(helper.sessionId)).toThrow("E_RPI_STALE_LEASE");
 	await expect(f.host.inboxQueueAdd(helper.sessionId, plan)).rejects.toThrow("E_RPI_STALE_LEASE");
 	expect(f.h.runtime.audit("beta", "beta").some((line) => line.op === "effect_intent")).toBe(false);
+});
+it("explicit release selects the same delivered original and is invalidated by a newer HOME claim", async () => {
+	const f = await hostFixture();
+	const home = (role: string) => (role === "beta" ? B : undefined);
+	const row = f.h.w.rm.byId(f.h.id)!;
+	expect(row.state).toBe("delivered");
+	const [helper] = await f.host.admit({ role: "beta", homeChat: B, homeWorking: true, k: 3 });
+	expect(await selectHelperHomeHandoff(f.h.runtime, row, home)).toBeUndefined();
+	await f.host.release(helper.sessionId, "check");
+	expect(await selectHelperHomeHandoff(f.h.runtime, row, home)).toEqual({
+		msgId: row.id,
+		role: "beta",
+		file: B,
+		epoch: helper.epoch,
+		leaseId: helper.leaseId,
+	});
+	await f.h.runtime.claim(f.h.key, { kind: "home", role: "beta", session: B });
+	expect(await selectHelperHomeHandoff(f.h.runtime, row, home)).toBeUndefined();
+	expect(f.h.w.rm.byId(f.h.id)?.replyId).toBeUndefined();
 });
 it("native release returns the original to HOME and stores only the optional note hash", async () => {
 	const f = await hostFixture();
