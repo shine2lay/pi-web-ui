@@ -248,10 +248,10 @@ export class InboxHelperHost {
 			turnEnded: false,
 		});
 	}
-	async admit(admission: InboxHelperAdmission): Promise<readonly InboxHelperLaunch[]> {
+	async admit(admission: InboxHelperAdmission, onlyMsgId?: string): Promise<readonly InboxHelperLaunch[]> {
 		if (![3, 4].includes(admission.k) || !admission.role || !admission.homeChat) throw error("E_RPI_SCHEMA");
 		const previous = this.admission.get(admission.role) ?? Promise.resolve();
-		const pending = previous.catch(() => undefined).then(() => this.admitRole(admission));
+		const pending = previous.catch(() => undefined).then(() => this.admitRole(admission, onlyMsgId));
 		this.admission.set(admission.role, pending);
 		try {
 			return await pending;
@@ -259,7 +259,7 @@ export class InboxHelperHost {
 			if (this.admission.get(admission.role) === pending) this.admission.delete(admission.role);
 		}
 	}
-	private async admitRole(admission: InboxHelperAdmission): Promise<readonly InboxHelperLaunch[]> {
+	private async admitRole(admission: InboxHelperAdmission, onlyMsgId?: string): Promise<readonly InboxHelperLaunch[]> {
 		const home = this.ports.home(admission.role);
 		if (!home || !samePath(home, admission.homeChat)) throw error("E_RPI_TARGET");
 		const read = this.ports.runtime.read(admission.role);
@@ -276,7 +276,7 @@ export class InboxHelperHost {
 			if (current !== 3 && current !== 4) throw error("E_RPI_SCHEMA");
 			return this.live(admission.role) < Math.min(admission.k, current);
 		};
-		for (const item of candidates) {
+		for (const item of onlyMsgId ? candidates.filter((item) => item.source.ref === onlyMsgId) : candidates) {
 			if (!available()) break;
 			if (!(await this.ports.prepare(admission.role))) break;
 			const seal = await this.ports.seal(admission.role);

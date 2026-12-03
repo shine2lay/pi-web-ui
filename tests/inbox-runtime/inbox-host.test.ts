@@ -25,6 +25,7 @@ import { caseOf } from "./inbox-corpora.js";
 import { fixture as queueFixture, plan } from "./inbox-queue-fixture.js";
 import { makeMessageRoleTool } from "../../server/role-message-tool.js";
 import { makeInboxReleaseTool } from "../../server/inbox-helper-release-tool.js";
+import { InboxHelperController } from "../../server/inbox-helper-controller.js";
 import { configuredHelperAdmission } from "../../server/inbox-helper-policy.js";
 import { defaultSettings, parseRoleConfig } from "../../server/identity-config.js";
 import { installQueueHost, type QueueHostImpl } from "../../server/queue-host.js";
@@ -258,6 +259,44 @@ it("C-HSPAWN-2 idle HOME and one request writes no helper entries", async () => 
 	expect(f.sessions.size).toBe(0);
 	expect(f.h.runtime.audit("beta", "beta")).toHaveLength(0);
 });
+it.each([true, false])(
+	"controller holds a concurrent original and requires matching preflight evidence (%s)",
+	async (matches) => {
+		const f = await hostFixture();
+		const row = f.h.w.rm.byId(f.h.id)!;
+		const controller = new InboxHelperController(f.host, (role) => ({ role, homeChat: B, homeWorking: true, k: 3 }));
+		let finish!: () => void;
+		let entered!: () => void;
+		const started = new Promise<void>((resolve) => {
+			entered = resolve;
+		});
+		const gate = new Promise<void>((resolve) => {
+			finish = resolve;
+		});
+		f.ports.launch = async (binding, hooks) => {
+			entered();
+			await gate;
+			hooks.gate("started");
+			controller.accepted({
+				kind: "helper-accepted",
+				msgId: binding.msgId,
+				leaseId: binding.leaseId,
+				epoch: binding.epoch + (matches ? 0 : 1),
+				file: binding.sessionFile,
+				promptHash: "a".repeat(40),
+			});
+		};
+		const selecting = controller.select(row, B);
+		await started;
+		try {
+			expect(await controller.select(row, B)).toEqual({ kind: "defer" });
+		} finally {
+			finish();
+		}
+		expect(await selecting).toMatchObject({ kind: matches ? "helper-accepted" : "defer" });
+		expect(f.h.runtime.audit("beta", "beta").filter((line) => line.op === "claim")).toHaveLength(1);
+	},
+);
 it("pending native preflight refuses after deliberate HOME takeover without releasing HOME's lease", async () => {
 	const f = await hostFixture();
 	const observations: (string | undefined)[] = [];
