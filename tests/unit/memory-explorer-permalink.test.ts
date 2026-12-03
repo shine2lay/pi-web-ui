@@ -96,14 +96,14 @@ afterEach(async () => {
 });
 
 /** Loads the page as a browser opening `/?view=openviking&uri=<raw>` (raw: the query value as typed in the link). */
-async function openLink(server: Served, raw: string): Promise<HTMLElement> {
+async function openLink(server: Served, raw: string, settle = true): Promise<HTMLElement> {
 	window.history.replaceState(null, "", `/?view=openviking&uri=${raw}`);
 	const container = document.createElement("div");
 	document.body.appendChild(container);
 	const root = createRoot(container);
 	mounted = { container, root };
 	await act(async () => root.render(createElement(MemoryExplorerPage, { active: true, fetch: server.fetch })));
-	await settled();
+	if (settle) await settled();
 	return container;
 }
 const link = (uri: string) => encodeURIComponent(uri);
@@ -128,40 +128,49 @@ const isOpen = (page: HTMLElement, name: string) => toggleOf(page, name)?.getAtt
 const current = (page: HTMLElement) =>
 	[...tree(page).querySelectorAll('[data-tree-row][aria-current="true"]')].map((r) => text(r.querySelector("button")));
 
+/** Reader and ancestry finish independently; observe both, never count HTTP/act turns. */
+async function leafReady(page: HTMLElement, note: string, slug = "sre-1", selected?: string[]) {
+	await vi.waitFor(async () => {
+		await flush();
+		expect(text(reader(page))).toContain(note);
+		for (const row of ["Architecture", "Specialists", slug]) expect(isOpen(page, row), row).toBe(true);
+		if (selected) expect(current(page)).toEqual(selected);
+	});
+}
+
 describe("leaf link: opens the note with its place in the tree open (§5l.17)", () => {
 	it("a memory leaf: the note reads, Architecture -> Specialists -> sre-1 open with no tap; reload does it again", async () => {
 		const server = await served();
-		let page = await openLink(server, link(SRE_MEMORY));
-		expect(text(reader(page))).toContain("SRE memory text");
-		await vi.waitFor(async () => {
-			await flush();
-			for (const row of ["Architecture", "Specialists", "sre-1"]) expect(isOpen(page, row), row).toBe(true);
-		});
+		let page = await openLink(server, link(SRE_MEMORY), false);
+		await leafReady(page, "SRE memory text");
 		expect(isOpen(page, "dba-2")).toBe(false);
 		expect(server.noteUris()).toContain(SRE_MEMORY);
 
 		unmount();
-		page = await openLink(server, link(SRE_MEMORY));
-		expect(text(reader(page))).toContain("SRE memory text");
-		for (const row of ["Architecture", "Specialists", "sre-1"]) expect(isOpen(page, row), row).toBe(true);
+		page = await openLink(server, link(SRE_MEMORY), false);
+		await leafReady(page, "SRE memory text");
 	});
 
 	it("each leaf kind: notebook (marked current), archive, and a notebook-only slug", async () => {
 		const server = await served();
-		let page = await openLink(server, link(`${NOTEBOOKS}/sre-1.md`));
-		expect(text(reader(page))).toContain("SRE notebook text");
-		for (const row of ["Architecture", "Specialists", "sre-1"]) expect(isOpen(page, row), row).toBe(true);
-		expect(current(page)).toEqual(["Notebook"]);
+		const releaseTree = server.hold(ARCH, "tree");
+		let page = await openLink(server, link(`${NOTEBOOKS}/sre-1.md`), false);
+		// Hold the independent tree reply until note content arrives: text is not ancestry readiness.
+		await vi.waitFor(async () => {
+			await flush();
+			expect(text(reader(page))).toContain("SRE notebook text");
+		});
+		expect(isOpen(page, "Specialists")).toBe(false);
+		releaseTree();
+		await leafReady(page, "SRE notebook text", "sre-1", ["Notebook"]);
 
 		unmount();
-		page = await openLink(server, link(SRE_ARCHIVE));
-		expect(text(reader(page))).toContain("SRE archive text");
-		for (const row of ["Architecture", "Specialists", "sre-1"]) expect(isOpen(page, row), row).toBe(true);
+		page = await openLink(server, link(SRE_ARCHIVE), false);
+		await leafReady(page, "SRE archive text");
 
 		unmount();
-		page = await openLink(server, link(NB_ONLY));
-		expect(text(reader(page))).toContain("NB notebook text");
-		for (const row of ["Architecture", "Specialists", "nb-3"]) expect(isOpen(page, row), row).toBe(true);
+		page = await openLink(server, link(NB_ONLY), false);
+		await leafReady(page, "NB notebook text", "nb-3", ["Notebook"]);
 		expect(isOpen(page, "sre-1")).toBe(false);
 	});
 
