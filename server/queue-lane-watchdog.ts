@@ -1,21 +1,19 @@
 // ---------------------------------------------------------------------------
-// queue-lane-watchdog.ts — the queue lanes' stall watchdog and owner alarm (Architecture #516)
+// queue-lane-watchdog.ts — the queue lanes' stall watchdog (Architecture #516)
 // ---------------------------------------------------------------------------
 // Contract: ~/architecture-dept/conventions/queue-resilience.md. On 2026-11-10 one role's stuck task chat
 // held the queue's single global lane and no task chat opened for any of the 15 roles for 30 minutes, with
 // no alarm. queue-chat-lane.ts gives every role its own open/close/home lanes (Q-ISO-1, Q-LANE-1); this
 // module holds what watches them:
 // - the deadlines (Q-WATCHDOG-1) and the error a timed-out lane operation rejects with (Q-WATCHDOG-2);
-// - the log line and the owner's Telegram alarm built from one stall record (Q-WATCHDOG-2, Q-ALARM-2);
+// - the log line built from one stall record (Q-WATCHDOG-2); lane stalls do not send Telegram notifications;
 // - heap/RSS sampling, as read-only telemetry that never gates or pauses a lane (Q-HEAP-1/2);
 // - whether a chat is still working, so nothing here ever closes or disposes a working chat (Q-WATCHDOG-3);
-// - QueueLaneWatchdog: one host's no-progress timers, the race that frees a stalled operation's lane, the log
-//   line and the owner's alarm with its per-(role, lane) cooldown (Q-WATCHDOG-1/2, Q-ALARM-1).
+// - QueueLaneWatchdog: one host's no-progress timers and the race that frees a stalled operation's lane.
 // What it frees (the lane lock, the ceiling slot, the pseudo client's generation) is queue-chat-lane.ts's: the
 // caller hands it in as `free`. Nothing here closes, releases or disposes a chat.
 // ---------------------------------------------------------------------------
 
-import type { OwnerTelegramNotice, OwnerTelegramResult } from "./owner-telegram.js";
 import { hasActiveSubagentRun, hasPendingWaitSubscription } from "./wait-subscription-scan.js";
 
 /** Q-WATCHDOG-1: Phase A (opening a task chat, or one close/home operation) without progress. */
@@ -31,16 +29,8 @@ export const QUEUE_CEILING_WAIT_DEADLINE_MS = 120_000;
 export const QUEUE_CLOSE_DEADLINE_MS = 15 * 60_000;
 /** Q-ISO-3: open lanes running at once across roles; more wait in FIFO order, never dropped. */
 export const MAX_CONCURRENT_ROLE_OPENS = 4;
-/** Q-ALARM-1: one alarm per (role, lane) per this window after a send that went (or may have gone) out. */
-export const ALARM_COOLDOWN_MS = 300_000;
-/** Q-HEAP-2: the heap size (MB) from which the alarm text names heap and RSS. */
-export const QUEUE_ALARM_HEAP_MB = 3072;
 /** Q-ISO-1: the role key of a lane operation no department could be found for. */
 export const UNASSIGNED_QUEUE_ROLE = "__unassigned__";
-/** Q-ALARM-2: who an unassigned role's alarm comes from. */
-export const QUEUE_ALARM_FALLBACK_FROM = "ops";
-/** Q-ALARM-2: the alarm link's label. */
-export const QUEUE_ALARM_LINK_LABEL = "Open Queue";
 /** Q-WATCHDOG-2: the code of a lane operation the watchdog gave up on. */
 export const QUEUE_LANE_STALL_TIMEOUT = "QUEUE_LANE_STALL_TIMEOUT";
 /** Q-WATCHDOG-2: the prefix of the watchdog's log line. */
@@ -69,7 +59,6 @@ export interface QueueLaneTuning {
 	startTurnDeadlineMs?: number;
 	ceilingWaitDeadlineMs?: number;
 	maxConcurrentOpens?: number;
-	alarmCooldownMs?: number;
 }
 
 export type ResolvedQueueLaneTuning = Required<QueueLaneTuning>;
@@ -84,11 +73,10 @@ export function resolveQueueLaneTuning(t: QueueLaneTuning | undefined): Resolved
 		startTurnDeadlineMs: positive(t?.startTurnDeadlineMs, QUEUE_START_TURN_DEADLINE_MS),
 		ceilingWaitDeadlineMs: positive(t?.ceilingWaitDeadlineMs, QUEUE_CEILING_WAIT_DEADLINE_MS),
 		maxConcurrentOpens: Math.floor(positive(t?.maxConcurrentOpens, MAX_CONCURRENT_ROLE_OPENS)) || 1,
-		alarmCooldownMs: positive(t?.alarmCooldownMs, ALARM_COOLDOWN_MS),
 	};
 }
 
-/** Q-WATCHDOG-2: one lane operation the watchdog gave up on: what is logged and what the alarm says. */
+/** Q-WATCHDOG-2: one lane operation the watchdog gave up on. */
 export interface QueueLaneStall {
 	role: string;
 	lane: QueueLaneKind;
@@ -150,31 +138,6 @@ export function queueLaneStallLogLine(stall: QueueLaneStall): string {
 	return `${QUEUE_WATCHDOG_LOG_PREFIX} ${JSON.stringify(record)}`;
 }
 
-/** Seconds for the alarm text: one decimal under 10 s (short test deadlines stay readable), whole above. */
-export function queueAlarmSeconds(ms: number): string {
-	const s = Math.max(0, ms) / 1000;
-	return s < 10 ? String(Math.round(s * 10) / 10) : String(Math.round(s));
-}
-
-/** Q-ALARM-2: the owner's telegram_send message for a stall (Rule 26; never a question dialog). */
-export function queueLaneStallAlarm(stall: QueueLaneStall): OwnerTelegramNotice {
-	const role = stall.role;
-	const taskSuffix = stall.taskId === null ? "" : `, task #${stall.taskId}`;
-	const heapSuffix =
-		stall.heapUsedMB >= QUEUE_ALARM_HEAP_MB ? ` (heap ${stall.heapUsedMB}MB, rss ${stall.rssMB}MB)` : "";
-	const text =
-		`Queue stall in ${role}: ${stall.lane} (${stall.phase}${taskSuffix}) made no progress for ` +
-		`${queueAlarmSeconds(stall.elapsedMs)}s (limit ${queueAlarmSeconds(stall.deadlineMs)}s). ` +
-		`Automatic recovery: freed ${role}'s ${stall.lane} lane without closing active chats.${heapSuffix} ` +
-		"Action: check the chat in pi-web-ui, or run pi-web-deploy restart if turns are not advancing.";
-	return {
-		text,
-		from: role === UNASSIGNED_QUEUE_ROLE ? QUEUE_ALARM_FALLBACK_FROM : role,
-		url: stall.sessionFile ? `/?chat=${encodeURIComponent(stall.sessionFile)}` : "/",
-		linkLabel: QUEUE_ALARM_LINK_LABEL,
-	};
-}
-
 /** Q-WATCHDOG-3: what says a chat is still at work (missing fields count as not). */
 export interface QueueChatActivity {
 	isStreaming?: boolean;
@@ -223,10 +186,8 @@ export function queueTurnUnderWay(a: QueueChatActivity | null | undefined): bool
 
 /** What the watchdog reads from its host (AgentService; tests give their own). */
 export interface QueueWatchdogHost {
-	/** Q-WATCHDOG-1 / Q-ISO-3 / Q-ALARM-1 limits (tests shorten them). */
+	/** Q-WATCHDOG-1 / Q-ISO-3 limits (tests shorten them). */
 	queueLaneTuning?: QueueLaneTuning;
-	/** Q-ALARM-2: send the owner's alarm (owner-telegram.ts sendOwnerTelegram with the telegram_send tool). */
-	sendQueueAlarm?(notice: OwnerTelegramNotice): Promise<OwnerTelegramResult>;
 	/** Q-HEAP-2: read-only telemetry (default process.memoryUsage). */
 	queueMemoryUsage?(): QueueMemoryUsage;
 }
@@ -252,14 +213,8 @@ export interface QueueLaneWatch {
 	readonly expired: Promise<QueueLaneStall>;
 }
 
-/**
- * One host's watchdog: no-progress timers for its lane operations, and the owner's alarm with its cooldown per
- * (role, lane) (Q-ALARM-1). Heap and RSS are only read for the record (Q-HEAP-1/2).
- */
+/** One host's lane timers. Heap and RSS are only read for the stall record (Q-HEAP-1/2). */
 export class QueueLaneWatchdog {
-	/** When each (role, lane) last paged the owner (a send under way counts). */
-	private readonly pagedAt = new Map<string, number>();
-
 	constructor(private readonly host: QueueWatchdogHost) {}
 
 	get tuning(): ResolvedQueueLaneTuning {
@@ -319,7 +274,7 @@ export class QueueLaneWatchdog {
 
 	/**
 	 * Q-WATCHDOG-2: `work` under `watch`. On expiry: `free` (only the lane lock, the ceiling slot and the pseudo
-	 * client's generation; never a chat, Q-WATCHDOG-3), log and page (report), then settle with `fallback`'s answer
+	 * client's generation; never a chat, Q-WATCHDOG-3), log the stall, then settle with `fallback`'s answer
 	 * when it has one (Phase B: the first turn is under way), else reject with QueueLaneWatchdogError.
 	 */
 	async guard<T>(
@@ -342,33 +297,8 @@ export class QueueLaneWatchdog {
 		}
 	}
 
-	/** Q-WATCHDOG-2 + Q-ALARM-1: log the stall and page the owner, unless this (role, lane) paged within the cooldown. */
+	/** Q-WATCHDOG-2: record the stall without an outbound notification. */
 	report(stall: QueueLaneStall): void {
 		console.warn(queueLaneStallLogLine(stall));
-		const send = this.host.sendQueueAlarm;
-		if (!send) return;
-		const key = `${stall.role}/${stall.lane}`;
-		const now = Date.now();
-		const last = this.pagedAt.get(key);
-		if (last !== undefined && now - last < this.tuning.alarmCooldownMs) return;
-		this.pagedAt.set(key, now);
-		// A send that surely didn't go out doesn't start the cooldown: the next stall pages again.
-		const notSent = (why: string) => {
-			if (this.pagedAt.get(key) === now) this.pagedAt.delete(key);
-			console.warn(`[queue-watchdog] owner alarm for ${key} not sent: ${why}`);
-		};
-		let sending: Promise<OwnerTelegramResult>;
-		try {
-			sending = send.call(this.host, queueLaneStallAlarm(stall));
-		} catch (err) {
-			notSent(err instanceof Error ? err.message : String(err));
-			return;
-		}
-		sending.then(
-			(r) => {
-				if (!r.ok && !r.maybeSent) notSent(r.error);
-			},
-			(err: unknown) => notSent(err instanceof Error ? err.message : String(err)),
-		);
 	}
 }

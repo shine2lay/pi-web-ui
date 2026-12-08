@@ -151,7 +151,8 @@ function makeHost(opts: { tuning?: QueueLaneTuning; closeDeadlineMs?: number; he
 			};
 		},
 	});
-	const host: QueueLaneHostContext = {
+	// A legacy alarm sender catches any accidental reuse of the old watchdog route.
+	const host: QueueLaneHostContext & { sendQueueAlarm: (notice: OwnerTelegramNotice) => Promise<unknown> } = {
 		clients: new Map([["desk", { releaseQueueChat }]]),
 		stateStore: { removeRecent: () => {} },
 		queueSessionFor: (file) => chats.get(file)?.view ?? null,
@@ -365,50 +366,39 @@ describe("queue-resilience: one role's stuck lane never stops the others (Archit
 		});
 	});
 
-	// Q-ASSERT-5 (Q-ALARM-1, Q-ALARM-2, Q-HEAP-2)
-	it("Q-ASSERT-5: the owner is alarmed through telegram_send, once per role and lane within the cooldown", async () => {
-		const h = makeHost({
-			tuning: { laneDeadlineMs: 50, startTurnDeadlineMs: 50, alarmCooldownMs: 60_000 },
-			heapMB: 3686,
-			rssMB: 4608,
+	it("logs a long ceiling wait without Telegram or dropping the waiting role", async () => {
+		const h = makeHost({ tuning: { maxConcurrentOpens: 1, ceilingWaitDeadlineMs: 50 } });
+		const opened = gate();
+		h.opens.set("architecture#1", async () => {
+			await opened.promise;
+			return { sessionFile: at("a1.jsonl"), conversationId: "a1", started: Promise.resolve() };
 		});
-		h.opens.set("architecture#1", () => never());
-		h.opens.set("architecture#2", () => never());
-		// ops: Phase B, its first turn never starts (and the chat isn't working).
-		h.opens.set("ops#3", async () => ({ sessionFile: at("ops-3.jsonl"), conversationId: "o3", started: never() }));
-		const t0 = Date.now();
-		const a1 = track(runQueueStartChat(h.host, startOf("architecture", 1)));
-		const a2 = track(runQueueStartChat(h.host, startOf("architecture", 2)));
-		const o3 = track(runQueueStartChat(h.host, startOf("ops", 3)));
-		await until(() => [a1, a2, o3].every((t) => t.state !== "pending"), 400);
-		await sleep(20);
-		const arch = h.alarms.filter((a) => a.from === "architecture");
-		const ops = h.alarms.filter((a) => a.from === "ops");
-		const text = arch[0]?.text ?? "";
-		expect({
-			stalls: [a1, a2, o3].map((t) => t.state),
-			archAlarms: arch.length,
-			archWithin50msOfExpiry: arch[0] ? arch[0].at - (t0 + 50) < 50 : false,
-			archLinkLabel: arch[0]?.linkLabel,
-			text: {
-				role: text.includes("Queue stall in architecture"),
-				lane: text.includes(": open ("),
-				seconds: /made no progress for \d+(\.\d)?s \(limit \d+(\.\d)?s\)/.test(text),
-				keepsChats: text.includes("without closing active chats"),
-				heap: text.includes("heap 3686MB, rss 4608MB"),
-				action: text.includes("pi-web-deploy restart"),
-			},
-			opsAlarms: ops.length,
-			opsLinkLabel: ops[0]?.linkLabel,
-		}).toEqual({
-			stalls: ["rejected", "rejected", "rejected"],
-			archAlarms: 1,
-			archWithin50msOfExpiry: true,
-			archLinkLabel: "Open Queue",
-			text: { role: true, lane: true, seconds: true, keepsChats: true, heap: true, action: true },
-			opsAlarms: 1,
-			opsLinkLabel: "Open Queue",
-		});
+		const first = track(runQueueStartChat(h.host, startOf("architecture", 1)));
+		await until(() => h.entered.length === 1, 2_000);
+		const queued = track(runQueueStartChat(h.host, startOf("ops", 2)));
+		const logged = () => warn.mock.calls.some(([line]) => String(line).includes('"phase":"queued_ceiling"'));
+		try {
+			await until(logged, 2_000);
+			expect(logged()).toBe(true);
+			expect(queued.state).toBe("pending");
+			expect(h.alarms).toEqual([]);
+		} finally {
+			opened.open();
+			await until(() => first.state !== "pending" && queued.state !== "pending", 2_000);
+		}
+		expect([first.state, queued.state]).toEqual(["fulfilled", "fulfilled"]);
+	});
+
+	it("logs a queue stall and frees the lane without notifying Telegram", async () => {
+		const h = makeHost({ tuning: { laneDeadlineMs: 50 } });
+		h.opens.set("ops#1", () => never());
+		const first = track(runQueueStartChat(h.host, startOf("ops", 1)));
+		const next = track(runQueueStartChat(h.host, startOf("ops", 2)));
+		await until(() => first.state !== "pending" && next.state !== "pending", 2_000);
+		expect(first.error).toBeInstanceOf(QueueLaneWatchdogError);
+		expect(next.state).toBe("fulfilled");
+		expect(warn.mock.calls.some(([line]) => String(line).startsWith(QUEUE_WATCHDOG_LOG_PREFIX))).toBe(true);
+		expect(h.alarms).toEqual([]);
 	});
 
 	// Q-ASSERT-6 (Q-WATCHDOG-3, Ops #771; Q-MOD-1 WT-SIZE-500)

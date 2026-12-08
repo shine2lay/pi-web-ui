@@ -10,7 +10,6 @@ import {
 	resolveQueueLaneRoleKey,
 } from "../../server/queue-chat-lane.js";
 import {
-	ALARM_COOLDOWN_MS,
 	isQueueLaneWatchdogError,
 	MAX_CONCURRENT_ROLE_OPENS,
 	QUEUE_CEILING_WAIT_DEADLINE_MS,
@@ -19,9 +18,7 @@ import {
 	QUEUE_START_TURN_DEADLINE_MS,
 	type QueueLaneStall,
 	QueueLaneWatchdogError,
-	queueAlarmSeconds,
 	queueChatIsWorking,
-	queueLaneStallAlarm,
 	queueLaneStallLogLine,
 	resolveQueueLaneTuning,
 	sampleQueueHeap,
@@ -29,8 +26,7 @@ import {
 } from "../../server/queue-lane-watchdog.js";
 
 /**
- * queue-resilience seam (Ops #812, Architecture #516): the pure helpers the per-role lanes, the watchdog and the
- * owner alarm are built on. The behaviour they enable is Q-ASSERT-1..6 (queue-lane-resilience.test.ts).
+ * Queue-resilience seam (Ops #812, Architecture #516): pure per-role lane and watchdog helpers.
  */
 
 const stall = (over: Partial<QueueLaneStall> = {}): QueueLaneStall => ({
@@ -47,7 +43,7 @@ const stall = (over: Partial<QueueLaneStall> = {}): QueueLaneStall => ({
 	...over,
 });
 
-describe("queue-resilience seam: deadlines (Q-WATCHDOG-1, Q-ISO-3, Q-ALARM-1)", () => {
+describe("queue-resilience seam: deadlines (Q-WATCHDOG-1, Q-ISO-3)", () => {
 	it("has the contract's values, and tuning falls back to them", () => {
 		expect([
 			QUEUE_LANE_DEADLINE_MS,
@@ -55,26 +51,22 @@ describe("queue-resilience seam: deadlines (Q-WATCHDOG-1, Q-ISO-3, Q-ALARM-1)", 
 			QUEUE_CEILING_WAIT_DEADLINE_MS,
 			QUEUE_CLOSE_DEADLINE_MS,
 			MAX_CONCURRENT_ROLE_OPENS,
-			ALARM_COOLDOWN_MS,
-		]).toEqual([60_000, 120_000, 120_000, 900_000, 4, 300_000]);
+		]).toEqual([60_000, 120_000, 120_000, 900_000, 4]);
 		expect(resolveQueueLaneTuning(undefined)).toEqual({
 			laneDeadlineMs: 60_000,
 			startTurnDeadlineMs: 120_000,
 			ceilingWaitDeadlineMs: 120_000,
 			maxConcurrentOpens: 4,
-			alarmCooldownMs: 300_000,
 		});
 		expect(
 			resolveQueueLaneTuning({
 				laneDeadlineMs: 50,
 				maxConcurrentOpens: 2.7,
-				alarmCooldownMs: -1,
 				startTurnDeadlineMs: NaN,
 			}),
 		).toMatchObject({
 			laneDeadlineMs: 50,
 			maxConcurrentOpens: 2,
-			alarmCooldownMs: 300_000,
 			startTurnDeadlineMs: 120_000,
 		});
 	});
@@ -127,41 +119,13 @@ describe("queue-resilience seam: role lanes and pseudo clients (Q-ISO-1, Q-ISO-1
 	});
 });
 
-describe("queue-resilience seam: stall record, log line and alarm (Q-WATCHDOG-2, Q-ALARM-2, Q-HEAP-2)", () => {
+describe("queue-resilience seam: stall record and log line (Q-WATCHDOG-2, Q-HEAP-2)", () => {
 	it("logs the contract's line", () => {
 		expect(queueLaneStallLogLine(stall())).toBe(
 			'[queue-watchdog] lane stall freed: {"role":"architecture","lane":"open","phase":"preparing_launch",' +
 				'"elapsedMs":61234,"deadlineMs":60000,"taskId":510,"sessionFile":"/s/a b.jsonl","conversationId":"c7",' +
 				'"heapUsedMB":3686,"rssMB":4608,"action":"lane_freed"}',
 		);
-	});
-
-	it("builds the owner's telegram_send alarm, naming heap and RSS only from 3072 MB", () => {
-		expect(queueLaneStallAlarm(stall())).toEqual({
-			text:
-				"Queue stall in architecture: open (preparing_launch, task #510) made no progress for 61s (limit 60s). " +
-				"Automatic recovery: freed architecture's open lane without closing active chats. (heap 3686MB, rss 4608MB) " +
-				"Action: check the chat in pi-web-ui, or run pi-web-deploy restart if turns are not advancing.",
-			from: "architecture",
-			url: "/?chat=%2Fs%2Fa%20b.jsonl",
-			linkLabel: "Open Queue",
-		});
-		const quiet = queueLaneStallAlarm(
-			stall({
-				role: UNASSIGNED_QUEUE_ROLE,
-				lane: "home",
-				phase: "running_home_action",
-				taskId: null,
-				sessionFile: null,
-				heapUsedMB: 3071,
-			}),
-		);
-		expect(quiet.from).toBe("ops");
-		expect(quiet.url).toBe("/");
-		expect(quiet.text).toContain("home (running_home_action) made no progress");
-		expect(quiet.text).not.toContain("heap");
-		expect(queueAlarmSeconds(50)).toBe("0.1");
-		expect(queueAlarmSeconds(120_000)).toBe("120");
 	});
 
 	it("samples heap as whole MB and carries the stall on its error", () => {

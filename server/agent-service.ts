@@ -18567,7 +18567,7 @@ export class AgentService {
 	private workRegistry: ReturnType<typeof registryWatchOf> | null = null;
 	private registryWatch = () =>
 		(this.workRegistry ??= registryWatchOf(this.stateStore.dataDir, () => this.workEventsFile(), {
-			alarm: (n) => this.sendQueueAlarm?.(n),
+			alarm: (n) => this.sendWorkRegistryAlarm?.(n),
 		}));
 	private workFactsError: string | null = null;
 
@@ -19464,8 +19464,8 @@ export class AgentService {
 		roleOfOpenChat: (file) => ClientSession.queueLaneRoleOf(file),
 		queueChatOfTaskFile: (file) => queueTaskChatOrigin(file),
 	};
-	/** queue-resilience (Q-ALARM-2): the owner's stall alarm by telegram_send (index.ts hands it to installQueueHost). */
-	sendQueueAlarm: queueLanes.QueueLaneHostContext["sendQueueAlarm"];
+	/** Separate health alarm for an unreadable Work registry, not for a stalled queue lane. */
+	private sendWorkRegistryAlarm?: import("./owner-telegram.js").OwnerTelegramSender;
 	/** queue-resilience (Q-WATCHDOG-2/3): what the open chat with this transcript is doing. */
 	readonly queueChatActivity = (file: string) => ClientSession.queueChatActivity(file);
 
@@ -19474,9 +19474,9 @@ export class AgentService {
 	 * The command-line pi has none; there tasks run in the queue's chat as before. Each role opens, closes and
 	 * runs queue commands on lanes of its own (queue-chat-lane.ts, Architecture #516).
 	 */
-	installQueueHost(sendAlarm?: queueLanes.QueueLaneHostContext["sendQueueAlarm"]): void {
+	installQueueHost(sendRegistryAlarm?: import("./owner-telegram.js").OwnerTelegramSender): void {
 		if (this.uninstallQueueHost) return;
-		this.sendQueueAlarm = sendAlarm;
+		this.sendWorkRegistryAlarm = sendRegistryAlarm;
 		// telegram-answers: a stuck task's answer from elsewhere (Telegram, the Queue tab) goes into its
 		// chat the way a scheduled wake-up does: the chat is opened (or switched to) and gets the text.
 		// queue-paused: what a plugin sends a paused task's chat goes in without a turn.

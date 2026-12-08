@@ -6,7 +6,7 @@
 // (opening a queue chat for a question or a "/queue ..." line). One operation runs on a lane at a time; at most
 // MAX_CONCURRENT_ROLE_OPENS roles open task chats at once, the rest wait in FIFO order (Q-ISO-3). Each lane
 // operation runs under queue-lane-watchdog.ts's deadlines: a stalled one gets its lane (and ceiling place) taken
-// back and the owner paged, without any chat being closed (Q-WATCHDOG-1..3, Q-ALARM-1/2).
+// back and the stall logged, without any chat being closed (Q-WATCHDOG-1..3).
 // ---------------------------------------------------------------------------
 
 import { existsSync } from "node:fs";
@@ -329,7 +329,7 @@ export async function runQueueStartChat(
 	const key = queueLaneKey(role, "open");
 	const leave = await enterLane(lanes, key);
 	const place = joinOpenCeiling(lanes, tuning.maxConcurrentOpens);
-	// Q-ALARM-1: a long wait for a place pages the owner; the role keeps its place (Q-ISO-3: never dropped).
+	// A long wait is logged; the role keeps its place (Q-ISO-3: never dropped).
 	const deadlineMs = tuning.ceilingWaitDeadlineMs;
 	const queued = watchdog.watch({ role, lane: "open", phase: "queued_ceiling", deadlineMs, taskId });
 	void queued.expired.then((stall) => watchdog.report(stall));
