@@ -46,6 +46,34 @@ describe("checkOwnerTelegram", () => {
 			error: "telegram_send takes only cmd, token, text, from, url and linkLabel (not chatId)",
 		});
 	});
+	it("once (Ops #417): only once:true is taken, and the notice carries it; without once nothing changes", () => {
+		expect(checkOwnerTelegram({ cmd: "telegram_send", token: "t", text: TEXT, once: true })).toEqual({
+			ok: true,
+			notice: { text: TEXT, once: true },
+		});
+		expect(checkOwnerTelegram({ text: TEXT, from: "RollCall CD", once: true })).toEqual({
+			ok: true,
+			notice: { text: TEXT, from: "RollCall CD", once: true },
+		});
+		const plain = checkOwnerTelegram({ text: TEXT });
+		expect(plain).toEqual({ ok: true, notice: { text: TEXT } });
+		expect(plain.ok && "once" in plain.notice).toBe(false);
+		for (const once of [false, "true", 1, 0, null, undefined, {}, [true]])
+			expect(checkOwnerTelegram({ text: TEXT, once })).toEqual({ ok: false, error: "once must be true" });
+	});
+
+	it("once (Ops #417): a key it doesn't take is refused without naming it; without once the error is as before", () => {
+		for (const key of ["chatId", "zz_secret_key_417"]) {
+			const res = checkOwnerTelegram({ text: TEXT, once: true, [key]: "1" });
+			expect(res.ok).toBe(false);
+			expect(!res.ok && typeof res.error === "string" && res.error.length > 0).toBe(true);
+			expect(JSON.stringify(res)).not.toContain(key);
+		}
+		expect(checkOwnerTelegram({ text: TEXT, zz_secret_key_417: "1" })).toEqual({
+			ok: false,
+			error: "telegram_send takes only cmd, token, text, from, url and linkLabel (not zz_secret_key_417)",
+		});
+	});
 });
 
 describe("sendOwnerTelegram", () => {
@@ -100,6 +128,47 @@ describe("sendOwnerTelegram", () => {
 		expect(agentToolOf.mock.calls).toEqual(Array(3).fill(["telegram", "telegram_send"]));
 		const ids = tool.execute.mock.calls.map((c) => (c as unknown[])[0] as string);
 		expect(ids.every((id) => /^queue-alarm-[0-9a-f-]{36}$/.test(id)) && new Set(ids).size === 2).toBe(true);
+	});
+
+	it("once: the plugin's uncertainty reaches the caller but the plugin error text does not", async () => {
+		const tool = {
+			execute: vi.fn(),
+			executeOwnerNoticeOnce: vi.fn(async () => ({
+				details: { ok: false, error: "Telegram timed out sending zz-secret", maybeSent: true },
+			})),
+		};
+		const res = await sendOwnerTelegram(tool, { ...notice, once: true }, "c");
+		expect(res).toMatchObject({ ok: false, maybeSent: true });
+		expect(JSON.stringify(res)).not.toContain("zz-secret");
+		expect(tool.executeOwnerNoticeOnce).toHaveBeenCalledExactlyOnceWith(notice);
+		expect(tool.execute).not.toHaveBeenCalled();
+	});
+
+	it("once: refuses if an older plugin has only the retrying tool, with no fallback", async () => {
+		const tool = toolAnswering({ details: { ok: true, messageIds: [901] } });
+		expect(await sendOwnerTelegram(tool, { ...notice, once: true }, "c")).toEqual({
+			ok: false,
+			error: "telegram_send takes only cmd, token, text, from, url and linkLabel (not once)",
+		});
+		expect(tool.execute).not.toHaveBeenCalled();
+	});
+
+	it("Ops #417: with once, a throwing tool gives one fixed may-have-been-sent error that echoes nothing", async () => {
+		const once: OwnerTelegramNotice = { ...notice, once: true };
+		const errors: string[] = [];
+		for (const thrown of [new Error("token=zz-secret-1\nat line 3"), new Error("zz-secret-2"), "zz-secret-3"]) {
+			const tool = { execute: vi.fn(), executeOwnerNoticeOnce: vi.fn(async () => Promise.reject(thrown)) };
+			const res = await sendOwnerTelegram(tool, once, "c");
+			expect(res).toMatchObject({ ok: false, maybeSent: true });
+			const error = res.ok ? "" : res.error;
+			expect(error.length).toBeGreaterThan(0);
+			expect(error).not.toContain("zz-secret");
+			expect(error).not.toContain("\n");
+			expect(tool.executeOwnerNoticeOnce).toHaveBeenCalledExactlyOnceWith(notice);
+			expect(tool.execute).not.toHaveBeenCalled();
+			errors.push(error);
+		}
+		expect(new Set(errors).size).toBe(1);
 	});
 });
 
@@ -284,6 +353,89 @@ describe("the control socket's telegram_send", () => {
 			const text = journal.join("\n");
 			expect(text).not.toContain(token);
 			expect(text).not.toContain(TEXT);
+		} finally {
+			stop();
+		}
+	});
+
+	it("once (Ops #417): once:true reaches the sender; any other once, or an extra key, is refused before it", async () => {
+		const token = ensureAppToken(data);
+		const send = vi.fn(async (): Promise<OwnerTelegramResult> => ({ ok: true, messageIds: [41] }));
+		const stop = startControlServer({ service, dataDir: data, port: 0, appToken: token, ownerTelegram: send });
+		try {
+			const sock = controlPath(data, 0);
+			await listening(sock);
+			const req = { cmd: "telegram_send", token, text: TEXT, once: true };
+			expect(await ask(sock, req)).toEqual({ ok: true, messageIds: [41] });
+			expect(send).toHaveBeenCalledTimes(1);
+			expect(send).toHaveBeenCalledWith(expect.objectContaining({ text: TEXT, once: true }));
+			// Without once the notice is as before: no once in it.
+			expect(await ask(sock, { cmd: "telegram_send", token, text: TEXT })).toEqual({ ok: true, messageIds: [41] });
+			expect(send).toHaveBeenLastCalledWith({ text: TEXT });
+			send.mockClear();
+
+			for (const once of [false, "true", 1, null])
+				expect(await ask(sock, { ...req, once })).toEqual({ ok: false, error: "once must be true" });
+			for (const key of ["chatId", "zz_secret_key_417"]) {
+				const res = (await ask(sock, { ...req, [key]: "1" })) as { ok: boolean; error?: unknown };
+				expect(res.ok).toBe(false);
+				expect(typeof res.error).toBe("string");
+				expect(JSON.stringify(res)).not.toContain(key);
+			}
+			// The app token is still checked first, with the same refusals.
+			const { token: _t, ...noToken } = req;
+			expect(await ask(sock, noToken)).toEqual({
+				ok: false,
+				error: "refused: only scripts on this machine with the app token may send Telegram messages (no app token)",
+			});
+			expect(await ask(sock, { ...req, token: "0".repeat(64) })).toEqual({
+				ok: false,
+				error:
+					"refused: only scripts on this machine with the app token may send Telegram messages (a wrong app token)",
+			});
+			expect(send).not.toHaveBeenCalled();
+			const text = journal.join("\n");
+			expect(text).not.toContain(token);
+			expect(text).not.toContain(TEXT);
+			expect(text).not.toContain("zz_secret_key_417");
+		} finally {
+			stop();
+		}
+	});
+
+	it("once (Ops #417): a maybeSent refusal is passed on; a throw gives one fixed may-have-been-sent error", async () => {
+		const token = ensureAppToken(data);
+		const results: (OwnerTelegramResult | Error)[] = [
+			{ ok: false, error: "not sent: Telegram timed out", maybeSent: true },
+			new Error("zz-secret plugin gone\nat line 3"),
+			new Error("zz-secret other failure"),
+		];
+		const send = vi.fn(async () => {
+			const next = results.shift();
+			if (next instanceof Error) throw next;
+			return next as OwnerTelegramResult;
+		});
+		const stop = startControlServer({ service, dataDir: data, port: 0, appToken: token, ownerTelegram: send });
+		try {
+			const sock = controlPath(data, 0);
+			await listening(sock);
+			const req = { cmd: "telegram_send", token, text: TEXT, once: true };
+			expect(await ask(sock, req)).toEqual({ ok: false, error: "not sent: Telegram timed out", maybeSent: true });
+			const thrown = [
+				(await ask(sock, req)) as Record<string, unknown>,
+				(await ask(sock, req)) as Record<string, unknown>,
+			];
+			for (const res of thrown) {
+				expect(res).toMatchObject({ ok: false, maybeSent: true });
+				expect(typeof res.error).toBe("string");
+				expect(String(res.error)).not.toContain("zz-secret");
+			}
+			expect(thrown[0]).toEqual(thrown[1]);
+			expect(send).toHaveBeenCalledTimes(3);
+			const text = journal.join("\n");
+			expect(text).not.toContain(token);
+			expect(text).not.toContain(TEXT);
+			expect(text).not.toContain("zz-secret");
 		} finally {
 			stop();
 		}

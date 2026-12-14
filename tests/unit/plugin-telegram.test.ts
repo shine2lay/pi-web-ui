@@ -5,6 +5,7 @@
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createMockHost } from "../../plugin-sdk/index.mjs";
+import { TelegramPreWriteError } from "../../plugins/telegram/api.mjs";
 import telegramPlugin, {
 	BRIEF_WAIT_MS,
 	NOW_ENV,
@@ -3019,7 +3020,7 @@ describe("telegram plugin: notices to the owner (telegram_send, telegram:send; O
 		);
 		const sent = tg.of("sendMessage").map((c) => c.params.text as string);
 		expect(sent.length).toBeGreaterThan(1);
-		expect(r.messageIds).toHaveLength(sent.length);
+		expect(r).toHaveProperty("messageIds.length", sent.length);
 		expect(sent[0].startsWith("<i>design:</i>\n\n")).toBe(true);
 		expect(sent.slice(1).some((t) => t.includes("design:"))).toBe(false);
 		expect(sent.at(-1)?.endsWith('<a href="https://pi.example.ts.net:8787/x">Open</a>')).toBe(true);
@@ -3028,14 +3029,16 @@ describe("telegram plugin: notices to the owner (telegram_send, telegram:send; O
 	});
 
 	/** A host whose bot is set up; Telegram's sendMessage answers, getUpdates waits until unloaded. */
-	function liveHost(settings: Record<string, unknown>) {
+	function liveHost(settings: Record<string, unknown>, firstSendReply?: Response) {
 		const sent: Any[] = [];
 		vi.stubGlobal(
 			"fetch",
 			vi.fn((url: string, init: Any) => {
 				if (String(url).endsWith("/sendMessage")) {
 					sent.push(JSON.parse(init.body));
-					return Promise.resolve(okResponse({ message_id: 900 + sent.length }));
+					return Promise.resolve(
+						(sent.length === 1 && firstSendReply) || okResponse({ message_id: 900 + sent.length }),
+					);
 				}
 				return new Promise((_resolve, reject) =>
 					init.signal?.addEventListener("abort", () => reject(new Error("aborted"))),
@@ -3163,5 +3166,171 @@ describe("telegram plugin: notices to the owner (telegram_send, telegram:send; O
 		});
 		expect(offHost.sent).toHaveLength(0);
 		off2?.();
+	});
+
+	it("the control sender uses once mode through the actual plugin, not through the agent tool", async () => {
+		const reply = errResponse(502, `Bad Gateway ${TOKEN}`);
+		const { host, sent } = liveHost({ botToken: TOKEN, ownerId: OWNER }, reply);
+		const off = telegramPlugin.activate(host);
+		try {
+			const tool = toolOf(host);
+			expect(tool.parameters.properties).not.toHaveProperty("once");
+			const notice = { text: "Deployed", from: "RollCall CD", once: true as const };
+			const first = await sendOwnerTelegram(tool, notice, "control-telegram-1");
+			expect(first).toMatchObject({ ok: false, maybeSent: true });
+			expect(JSON.stringify(first)).not.toContain(TOKEN);
+			expect(sent).toHaveLength(1);
+			expect(await sendOwnerTelegram(tool, notice, "control-telegram-2")).toEqual({ ok: true, messageIds: [902] });
+			expect(sent).toHaveLength(2);
+			for (const params of sent) {
+				expect(params).not.toHaveProperty("once");
+				expect(params).toMatchObject({ chat_id: OWNER, text: "<i>RollCall CD:</i>\n\nDeployed" });
+			}
+		} finally {
+			off?.();
+		}
+	});
+});
+
+describe("telegram plugin: once notices (Ops #417)", () => {
+	const RAW = `private reply content ${TOKEN}`;
+	const rateLimited = (retryAfter: unknown = 2) => errResponse(429, RAW, { parameters: { retry_after: retryAfter } });
+	const request = { text: "Notice", from: "RollCall CD", once: true as const };
+
+	async function send(failures: Failure[], once = true) {
+		const tg = fakeTelegram();
+		const waits: number[] = [];
+		for (const failure of failures) tg.failNext("sendMessage", failure);
+		const result = await sendOwnerNotice(
+			{ api: tg.api, ownerId: OWNER, wait: async (ms: number) => void waits.push(ms) },
+			once ? request : { text: request.text, from: request.from },
+		);
+		return { result, waits, sends: tg.of("sendMessage") };
+	}
+
+	it("sends one HTML message to the configured owner", async () => {
+		const { result, waits, sends } = await send([]);
+		expect(result).toEqual({ ok: true, messageId: 500, messageIds: [500] });
+		expect(waits).toEqual([]);
+		expect(sends).toHaveLength(1);
+		expect(sends[0].params).toMatchObject({
+			chat_id: OWNER,
+			parse_mode: "HTML",
+			text: "<i>RollCall CD:</i>\n\nNotice",
+		});
+	});
+
+	it("refuses invalid links and notices that would split, before any attempt", async () => {
+		const tg = fakeTelegram();
+		const deps = { api: tg.api, ownerId: OWNER, wait: async () => {} };
+		const text = Array(4).fill("word ".repeat(300).trim()).join("\n\n");
+		for (const req of [
+			{ ...request, text },
+			{ ...request, url: `javascript:${RAW}` },
+		]) {
+			const result = await sendOwnerNotice(deps, req);
+			expect(result).toMatchObject({ ok: false });
+			expect(result).not.toHaveProperty("maybeSent");
+			expect(JSON.stringify(result)).not.toContain(TOKEN);
+			expect(tg.calls).toHaveLength(0);
+		}
+	});
+
+	it("an authoritative refusal does not retry, including HTML parse errors", async () => {
+		const { result, waits, sends } = await send([errResponse(400, `Bad Request: can't parse entities ${RAW}`)]);
+		expect(result).toEqual({ ok: false, error: "Telegram refused the notice" });
+		expect(sends).toHaveLength(1);
+		expect(waits).toEqual([]);
+	});
+
+	it.each([
+		["authoritative 429", () => rateLimited(), [2000, 2000, 2000]],
+		["proven pre-write failure", () => new TelegramPreWriteError(), [1000, 2000, 4000]],
+	] as const)("%s can retry, but only up to four attempts", async (_name, failure, delays) => {
+		const first = await send([failure()]);
+		expect(first.result).toMatchObject({ ok: true, messageIds: [expect.any(Number)] });
+		expect(first.sends).toHaveLength(2);
+		expect(first.sends[0].params).toEqual(first.sends[1].params);
+		expect(first.waits).toEqual(delays.slice(0, 1));
+
+		const exhausted = await send(Array.from({ length: 4 }, () => failure()));
+		expect(exhausted.result).toMatchObject({ ok: false });
+		expect(exhausted.result).not.toHaveProperty("maybeSent");
+		expect(JSON.stringify(exhausted.result)).not.toContain(TOKEN);
+		expect(exhausted.sends).toHaveLength(4);
+		expect(exhausted.waits).toEqual(delays);
+	});
+
+	it("a 429 with a retry_after beyond the bound is not retried early", async () => {
+		const { result, waits, sends } = await send([rateLimited(31)]);
+		expect(result).toEqual({ ok: false, error: "Telegram refused the notice" });
+		expect(sends).toHaveLength(1);
+		expect(waits).toEqual([]);
+	});
+
+	it.each([
+		["lost reply after send", (): Failure => "lost"],
+		["connection reset", () => Object.assign(new Error(RAW), { code: "ECONNRESET" })],
+		[
+			"generic connect error",
+			() => new TypeError(RAW, { cause: Object.assign(new Error(RAW), { code: "ECONNREFUSED", syscall: "connect" }) }),
+		],
+		["a 5xx with Telegram JSON", () => errResponse(502, RAW)],
+		["a timeout reply", () => errResponse(408, RAW)],
+		["an unreadable reply", () => new Response(RAW, { status: 200 })],
+		["a success with no numeric message ID", () => okResponse({ message_id: "7" })],
+		["HTTP 429 without Telegram JSON", () => new Response(RAW, { status: 429 })],
+		["429 without retry_after", () => errResponse(429, RAW)],
+		["429 with string retry_after", () => rateLimited("2")],
+		[
+			"429 status and mismatched error_code",
+			() => errResponse(429, RAW, { error_code: 400, parameters: { retry_after: 2 } }),
+		],
+	] as const)("%s leaves an uncertain result after exactly one attempt", async (_name, failure) => {
+		const { result, waits, sends } = await send([failure()]);
+		expect(result).toEqual({ ok: false, error: "Telegram send outcome is unknown", maybeSent: true });
+		expect(sends).toHaveLength(1);
+		expect(waits).toEqual([]);
+	});
+
+	it("an ambiguous reply still stops after a safe retry", async () => {
+		const { result, waits, sends } = await send([rateLimited(1), "lost"]);
+		expect(result).toMatchObject({ ok: false, maybeSent: true });
+		expect(sends).toHaveLength(2);
+		expect(waits).toEqual([1000]);
+	});
+
+	it("a send with no reply times out after one attempt; redirects may not replay it", async () => {
+		vi.useFakeTimers();
+		try {
+			const fetchImpl = vi.fn(
+				(_url: string, init: Any) =>
+					new Promise<Response>((_resolve, reject) => {
+						init.signal.addEventListener("abort", () => reject(new Error(RAW)));
+					}),
+			);
+			const api = createTelegramApi({ token: TOKEN, fetchImpl: fetchImpl as Any });
+			const pending = sendOwnerNotice({ api, ownerId: OWNER, wait: async () => {} }, request);
+			await vi.advanceTimersByTimeAsync(10_000);
+			expect(await pending).toEqual({ ok: false, error: "Telegram send outcome is unknown", maybeSent: true });
+			expect(fetchImpl).toHaveBeenCalledExactlyOnceWith(
+				expect.stringMatching(/\/sendMessage$/),
+				expect.objectContaining({ redirect: "error" }),
+			);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("without once a lost answer and a 5xx are still retried, and HTML fallback still works", async () => {
+		const { result, waits, sends } = await send(
+			["lost", errResponse(502, RAW), errResponse(400, "can't parse entities")],
+			false,
+		);
+		expect(result).toMatchObject({ ok: true, messageIds: [501] });
+		expect(sends).toHaveLength(4);
+		expect(sends[2].params.parse_mode).toBe("HTML");
+		expect(sends[3].params.parse_mode).toBeUndefined();
+		expect(waits).toEqual([1000, 2000]);
 	});
 });

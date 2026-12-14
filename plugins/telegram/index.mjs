@@ -25,6 +25,9 @@ import {
 } from "./question-identity.mjs";
 import { piWorksClient, ticketChannel, ticketJournal } from "./piworks-tickets.mjs";
 import { webOnlyNotice } from "./web-only.mjs";
+import { API_BASE_DEFAULT, RETRY_DELAYS_MS, createTelegramApi, sendOwnerNoticeOnce } from "./api.mjs";
+
+export { API_BASE_DEFAULT, createTelegramApi, TelegramError } from "./api.mjs";
 
 export {
 	GONE_IDENTITY_TTL_MS,
@@ -38,21 +41,17 @@ export {
 };
 
 export const PLUGIN_ID = "telegram";
-export const API_BASE_DEFAULT = "https://api.telegram.org";
 /** Tests (and only tests) point the plugin at a fake Telegram with this. */
 export const API_BASE_ENV = "PI_WEB_TELEGRAM_API_BASE";
 
 // Short enough that a connection that died quietly is noticed within half a minute.
 const POLL_TIMEOUT_S = 25;
 const POLL_FETCH_TIMEOUT_MS = 35_000;
-const CALL_TIMEOUT_MS = 10_000;
 /** Telegram allows 4096 characters; stay a little under. */
 export const TEXT_BUDGET = 3900;
 const LABEL_MAX = 60;
 const MAX_OPTIONS = 90;
 const RESYNC_MS = 60_000;
-/** A call Telegram fumbled (a 5xx, a dropped connection, no answer in time) is tried again after these. */
-const RETRY_DELAYS_MS = [1_000, 2_000, 4_000];
 const BACKOFF_MIN_MS = 1_000;
 const BACKOFF_MAX_MS = 30_000;
 
@@ -708,76 +707,6 @@ export function plainText(src) {
 	return htmlToPlain(toTelegramHtml(src, { quoteOver: Infinity }), { links: false })
 		.replace(/\s+/g, " ")
 		.trim();
-}
-
-// ---------------------------------------------------------------------------
-// Telegram Bot API client
-// ---------------------------------------------------------------------------
-
-export class TelegramError extends Error {
-	constructor(method, code, description, retryAfter = 0) {
-		super(`Telegram ${method} failed${code ? ` (${code})` : ""}: ${description}`);
-		this.name = "TelegramError";
-		this.method = method;
-		this.code = code;
-		this.description = description;
-		this.retryAfter = retryAfter;
-	}
-}
-
-/** call(method, params, {signal, timeoutMs}) -> result. Errors never contain the token. */
-export function createTelegramApi({ base = API_BASE_DEFAULT, token, fetchImpl = globalThis.fetch }) {
-	const secret = String(token ?? "");
-	const root = `${String(base).replace(/\/+$/, "")}/bot${secret}/`;
-	const scrub = (s) =>
-		secret
-			? String(s ?? "")
-					.split(secret)
-					.join("<token>")
-			: String(s ?? "");
-	async function call(method, params = {}, { signal, timeoutMs = CALL_TIMEOUT_MS } = {}) {
-		const ctl = new AbortController();
-		const timer = setTimeout(() => ctl.abort(), timeoutMs);
-		const onAbort = () => ctl.abort();
-		if (signal) {
-			if (signal.aborted) ctl.abort();
-			else signal.addEventListener("abort", onAbort, { once: true });
-		}
-		try {
-			let res;
-			try {
-				res = await fetchImpl(root + method, {
-					method: "POST",
-					headers: { "content-type": "application/json" },
-					body: JSON.stringify(params),
-					signal: ctl.signal,
-				});
-			} catch (err) {
-				const why = ctl.signal.aborted && !signal?.aborted ? "timed out" : (err?.message ?? err);
-				throw new TelegramError(method, 0, scrub(why));
-			}
-			let data = null;
-			try {
-				data = await res.json();
-			} catch {
-				data = null;
-			}
-			if (!data || data.ok !== true) {
-				const code = Number(data?.error_code ?? res.status) || 0;
-				throw new TelegramError(
-					method,
-					code,
-					scrub(data?.description ?? `HTTP ${res.status}`),
-					Number(data?.parameters?.retry_after) || 0,
-				);
-			}
-			return data.result;
-		} finally {
-			clearTimeout(timer);
-			signal?.removeEventListener?.("abort", onAbort);
-		}
-	}
-	return { call };
 }
 
 // ---------------------------------------------------------------------------
@@ -2781,8 +2710,12 @@ export async function sendOwnerNotice({ api, ownerId, webAppAddress = "", log = 
 	if (!text) return { ok: false, error: "text is required" };
 	if (!api || !/^\d+$/.test(String(ownerId ?? "")))
 		return { ok: false, error: "Telegram isn't set up (bot token and owner id)" };
+	const once = req?.once === true;
 	const link = noticeHref(req?.url, webAppAddress);
-	if (link.error) return { ok: false, error: link.error };
+	if (link.error) {
+		const error = once ? "url must start with http://, https:// or / and resolve to a web address" : link.error;
+		return { ok: false, error };
+	}
 	const from = oneLine(plainText(typeof req?.from === "string" ? req.from : ""), 100);
 	const head = from ? `<i>${escapeHtml(from)}:</i>\n\n` : "";
 	const label = oneLine(plainText(typeof req?.linkLabel === "string" ? req.linkLabel : ""), 100) || "Open";
@@ -2790,7 +2723,17 @@ export async function sendOwnerNotice({ api, ownerId, webAppAddress = "", log = 
 	const budget = TEXT_BUDGET - visibleLength(head) - visibleLength(foot) - 40;
 	const { parts, more } = splitReply(text, { budget: Math.max(500, budget) });
 	if (!parts.length) return { ok: false, error: "text is required" };
-	const { callHtml } = telegramCalls({ api, wait: wait ?? ((ms) => new Promise((r) => setTimeout(r, ms))), log });
+	const pause = wait ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
+	if (once) {
+		if (parts.length !== 1 || more) return { ok: false, error: "a once notice must fit in one Telegram message" };
+		return sendOwnerNoticeOnce(
+			api,
+			{ chat_id: ownerId, text: `${head}${parts[0]}${foot}`, link_preview_options: { is_disabled: true } },
+			pause,
+			log,
+		);
+	}
+	const { callHtml } = telegramCalls({ api, wait: pause, log });
 	const messageIds = [];
 	try {
 		for (let i = 0; i < parts.length; i++) {
@@ -3013,7 +2956,7 @@ export default {
 		}
 
 		/** Ops #627: a notice to the owner, through the bot as it is set up now (never the token). */
-		const notify = async (req) => {
+		const notify = async (req, once = false) => {
 			const n = current?.notice;
 			if (!n) {
 				let s = {};
@@ -3030,7 +2973,7 @@ export default {
 							: "Telegram isn't set up (bot token and owner id)",
 				};
 			}
-			return sendOwnerNotice(n, req);
+			return sendOwnerNotice(n, { ...req, once });
 		};
 		const offTool =
 			host.registerAgentTool?.({
@@ -3040,6 +2983,10 @@ export default {
 					"Send the owner a message on Telegram (only to him, through the pi bot), with an optional link and sender name.",
 				promptSnippet: "telegram_send: send the owner a Telegram message (text, optional url/linkLabel/from)",
 				parameters: SEND_TOOL_PARAMETERS,
+				// Control-only capability; not a parameter of the agent tool or the plugin-bus topic.
+				async executeOwnerNoticeOnce(params) {
+					return { details: await notify(params, true) };
+				},
 				async execute(_id, params, _signal, _onUpdate, context) {
 					const r = webOnlyNotice(context) ?? (await notify(params ?? {})); // another owner's chat: not sent (Ops #973)
 					const text = r.ok

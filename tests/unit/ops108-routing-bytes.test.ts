@@ -74,6 +74,10 @@ describe("Ops108 baseline", () => {
 		// Was fc40ca09….
 		// piWorks: only a personally bound reply to a stored bot message may be captured before the old offset commit.
 		// The existing role chat/turn routing functions are unchanged; see piworks-telegram.test.ts.
-		expect(sha("plugins/telegram/index.mjs")).toBe("9cb8028a25abf377f5de704f28f2a92b83b0343cc0ae6ec69412faa9b71ac2ca");
+		// Re-pinned by Ops #417: extract and pin the existing Telegram Bot API client, adding a
+		// control-only owner notice retry mode. Auth/owner bind and Ops108 routing lines are unchanged.
+		// Was 9cb8028a….
+		expect(sha("plugins/telegram/index.mjs")).toBe("c3fe086e6675e2c086f9bc2925907c719259ca00fafddaf0d082ba1fd60cf38e");
+		expect(sha("plugins/telegram/api.mjs")).toBe("586559890f4f83c2d0d8cccc78024a947b9c84ed2335c9eaab4624a29eadc379");
 	});
 });

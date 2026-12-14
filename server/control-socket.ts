@@ -45,7 +45,7 @@ import { chmodSync, existsSync, rmSync } from "node:fs";
 import type { AgentService } from "./agent-service.js";
 import { isAppToken } from "./app-token.js";
 import { askControl, controlPath } from "./control-client.js";
-import { checkOwnerTelegram, type OwnerTelegramNotice, type OwnerTelegramResult } from "./owner-telegram.js";
+import { callOwnerTelegram, checkOwnerTelegram, type OwnerTelegramSender } from "./owner-telegram.js";
 import type { UiServiceInfo } from "./protocol.js";
 import type { RoleReportReceipt } from "./role-messages.js";
 import { parseRecoveryCommand } from "./decision-recovery.js";
@@ -144,6 +144,7 @@ export interface ControlCommand {
 	from?: unknown;
 	url?: unknown;
 	linkLabel?: unknown;
+	once?: unknown;
 	/** scheduler-wake (Ops #788): wake job payload from pi-scheduler daemon; with token. */
 	job?: unknown;
 }
@@ -196,7 +197,7 @@ export function startControlServer(opts: {
 	appToken?: string;
 	/** owner-telegram (Ops #783): sends the owner one checked Telegram message (index.ts: the Telegram plugin's
 	 *  telegram_send tool); none = telegram_send is refused. */
-	ownerTelegram?: (notice: OwnerTelegramNotice) => Promise<OwnerTelegramResult>;
+	ownerTelegram?: OwnerTelegramSender;
 	/** scheduler-wake (Ops #788): wakes a bound chat on behalf of the pi-scheduler daemon. */
 	schedulerWake?: (job: SchedulerWakeJob) => Promise<SchedulerWakeResult>;
 	/** How long a connection may sit idle with no answer pending (default CONTROL_IDLE_TIMEOUT_MS; tests shorten it). */
@@ -332,12 +333,7 @@ export function startControlServer(opts: {
 		}
 		const checked = checkOwnerTelegram(req as unknown as Record<string, unknown>);
 		if (!checked.ok) return { ok: false, error: checked.error };
-		let res: OwnerTelegramResult;
-		try {
-			res = await ownerTelegram(checked.notice);
-		} catch (err) {
-			res = { ok: false, error: `the send failed: ${(err as Error)?.message ?? String(err)}`, maybeSent: true };
-		}
+		const res = await callOwnerTelegram(ownerTelegram, checked.notice);
 		if (res.ok) {
 			console.log(`[control] telegram_send: sent to the owner as message ${res.messageIds.join(", ")}`);
 			return { ok: true, messageIds: res.messageIds };

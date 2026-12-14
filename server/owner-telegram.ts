@@ -21,14 +21,15 @@ export const OWNER_TELEGRAM_PLUGIN = "telegram";
 export const OWNER_TELEGRAM_TOOL = "telegram_send";
 
 /** The keys telegram_send takes (any other is refused). */
-export const OWNER_TELEGRAM_KEYS: readonly string[] = ["cmd", "token", "text", "from", "url", "linkLabel"];
+export const OWNER_TELEGRAM_KEYS: readonly string[] = ["cmd", "token", "text", "from", "url", "linkLabel", "once"];
 
-/** A checked message: the telegram_send tool's parameters. */
+/** A checked message: the telegram_send tool's parameters plus the control-only once flag. */
 export interface OwnerTelegramNotice {
 	text: string;
 	from?: string;
 	url?: string;
 	linkLabel?: string;
+	once?: true;
 }
 
 export type OwnerTelegramCheck = { ok: true; notice: OwnerTelegramNotice } | { ok: false; error: string };
@@ -39,6 +40,8 @@ export type OwnerTelegramResult = { ok: true; messageIds: number[] } | { ok: fal
 /** The part of a plugin's agent tool this needs (server/plugins.ts PluginAgentTool). */
 export interface OwnerTelegramTool {
 	execute(toolCallId: string, params: Record<string, unknown>): Promise<unknown>;
+	/** Internal capability; absent on older plugins. Never fall back to execute for a once notice. */
+	executeOwnerNoticeOnce?(params: Omit<OwnerTelegramNotice, "once">): Promise<unknown>;
 }
 
 const OPTIONAL_FIELDS = ["from", "url", "linkLabel"] as const;
@@ -47,16 +50,20 @@ const OPTIONAL_FIELDS = ["from", "url", "linkLabel"] as const;
 export function checkOwnerTelegram(req: Record<string, unknown>): OwnerTelegramCheck {
 	if (!req || typeof req !== "object" || Array.isArray(req))
 		return { ok: false, error: "the request must be an object" };
+	const hasOnce = Object.hasOwn(req, "once");
+	if (hasOnce && req.once !== true) return { ok: false, error: "once must be true" };
 	const extra = Object.keys(req).filter((k) => !OWNER_TELEGRAM_KEYS.includes(k));
 	if (extra.length)
 		return {
 			ok: false,
-			error: `telegram_send takes only cmd, token, text, from, url and linkLabel (not ${extra.slice(0, 5).join(", ")})`,
+			error: hasOnce
+				? "unexpected fields in telegram_send"
+				: `telegram_send takes only cmd, token, text, from, url and linkLabel (not ${extra.slice(0, 5).join(", ")})`,
 		};
 	const { text } = req;
 	if (typeof text !== "string" || !text.trim())
 		return { ok: false, error: "text is required (the message for the owner)" };
-	const notice: OwnerTelegramNotice = { text };
+	const notice: OwnerTelegramNotice = hasOnce ? { text, once: true } : { text };
 	for (const field of OPTIONAL_FIELDS) {
 		const value = req[field];
 		if (value === undefined) continue;
@@ -74,10 +81,19 @@ export async function sendOwnerTelegram(
 ): Promise<OwnerTelegramResult> {
 	if (!tool)
 		return { ok: false, error: "the Telegram plugin isn't loaded here (no telegram_send tool); nothing was sent" };
+	const { once, ...params } = notice;
+	const uncertain = { ok: false, error: "the telegram_send outcome is unknown", maybeSent: true } as const;
 	let answer: unknown;
 	try {
-		answer = await tool.execute(callId, { ...notice });
+		if (once) {
+			if (!tool.executeOwnerNoticeOnce)
+				return { ok: false, error: "telegram_send takes only cmd, token, text, from, url and linkLabel (not once)" };
+			answer = await tool.executeOwnerNoticeOnce(params);
+		} else {
+			answer = await tool.execute(callId, params);
+		}
 	} catch (err) {
+		if (once) return uncertain;
 		return {
 			ok: false,
 			error: `the telegram_send tool failed: ${oneLine(err instanceof Error ? err.message : String(err))}`,
@@ -85,8 +101,28 @@ export async function sendOwnerTelegram(
 		};
 	}
 	const details = (answer as { details?: unknown } | null)?.details as
-		{ ok?: unknown; error?: unknown; messageIds?: unknown } | undefined;
+		{ ok?: unknown; error?: unknown; messageIds?: unknown; maybeSent?: unknown } | undefined;
 	const ids = Array.isArray(details?.messageIds) ? details.messageIds.filter((n) => typeof n === "number") : [];
+	if (once) {
+		if (
+			details?.ok === false &&
+			details.maybeSent === undefined &&
+			details.messageIds === undefined &&
+			typeof details.error === "string"
+		)
+			return { ok: false, error: `not sent: ${oneLine(details.error)}` };
+		if (
+			details?.ok === true &&
+			details.maybeSent === undefined &&
+			Array.isArray(details.messageIds) &&
+			details.messageIds.length === 1 &&
+			ids.length === 1 &&
+			Number.isSafeInteger(ids[0]) &&
+			ids[0] > 0
+		)
+			return { ok: true, messageIds: ids };
+		return uncertain;
+	}
 	if (details?.ok === true && ids.length) return { ok: true, messageIds: ids };
 	if (details?.ok === false && typeof details.error === "string") {
 		const error = `not sent: ${oneLine(details.error)}`;
@@ -103,6 +139,21 @@ export async function sendOwnerTelegram(
 
 /** Sends the owner a Telegram message (control socket, queue alarm, Architecture #516 Q-ALARM-2). */
 export type OwnerTelegramSender = (notice: OwnerTelegramNotice) => Promise<OwnerTelegramResult>;
+
+/** A control command never retries a sender that throws; once mode also hides exception details. */
+export async function callOwnerTelegram(
+	send: OwnerTelegramSender,
+	notice: OwnerTelegramNotice,
+): Promise<OwnerTelegramResult> {
+	try {
+		return await send(notice);
+	} catch (err) {
+		const error = notice.once
+			? "the telegram_send outcome is unknown"
+			: `the send failed: ${(err as Error)?.message ?? String(err)}`;
+		return { ok: false, error, maybeSent: true };
+	}
+}
 
 /** A sender through the Telegram plugin's telegram_send tool as loaded at send time; call ids `<callPrefix>-<uuid>`. */
 export function ownerTelegramSender(
