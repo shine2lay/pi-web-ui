@@ -19,6 +19,7 @@
 import type { Ask } from "./asks.js";
 import type { HeldOwnerAsk } from "./owner-question-router.js";
 import { linesAboutHeldAsks, routeOfAsk } from "./owner-question-surfaces.js";
+import { canonicalPath } from "./canonical-path.js";
 import { focusPart, identityFilePath, samePath, type IdentityDef } from "./identities.js";
 import type {
 	UiBoard,
@@ -563,8 +564,14 @@ export class RolesOverviewReader {
 				allChatsRead = false;
 			}
 		}
-		const taskOfChat = (file: string | undefined) =>
-			file ? tasks.find((t) => t.chat?.file && samePath(t.chat.file, file)) : undefined;
+		// By canonical path, the first task of a chat winning: asked once per home line, so not a search of every task.
+		const taskByChat = new Map<string, UiTaskQueueTask>();
+		for (const t of tasks) {
+			if (!t.chat?.file) continue;
+			const chat = canonicalPath(t.chat.file);
+			if (!taskByChat.has(chat)) taskByChat.set(chat, t);
+		}
+		const taskOfChat = (file: string | undefined) => (file ? taskByChat.get(canonicalPath(file)) : undefined);
 		// queue-paused: the owner's pause a task is under (its own or its queue's); a paused task never
 		// counts as needing him.
 		const heldOf = (t: UiTaskQueueTask | undefined) => (t ? taskQueueHeld(t, { hold: queueHold }) : undefined);

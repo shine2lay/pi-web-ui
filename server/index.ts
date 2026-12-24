@@ -1938,12 +1938,13 @@ const rolesWatch = new RolesWatch<object, OwnerViewer>(
 );
 
 /** pages-fresh (Ops #245): one background refresher keeps the Roles overview ready, so the page opened is
- *  answered at once from that copy (pages-fresh.ts). Started when the server listens. */
+ *  answered at once from that copy (pages-fresh.ts), while any window watches it (every top bar does).
+ *  Started when the server listens. */
 const pagesRefresher = new PagesRefresher(
 	async () => {
 		await rolesWatch.refresh(PAGES_FRESH_SKIP_MS);
 	},
-	{ log: (line) => console.log(line) },
+	{ wanted: () => rolesWatch.watching > 0, log: (line) => console.log(line) },
 );
 
 /** identity-notebook-tab: the Notebook tab's live notebook, per window (keyed by its socket). */

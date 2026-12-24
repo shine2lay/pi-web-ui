@@ -265,6 +265,10 @@ function parseTimestampMs(raw: number | string | null | undefined): number | und
 
 const ancestryCache = new Map<string, boolean>();
 const pendingAncestryChecks = new Map<string, Promise<void>>();
+/** A check git couldn't answer (a commit the repo doesn't have) is asked again only after this long, not on every
+ *  overview (Ops #1842). */
+export const ANCESTRY_RETRY_MS = 10 * 60_000;
+const ancestryRetryAt = new Map<string, number>();
 
 function scheduleAsyncAncestorCheck(
 	repo: string,
@@ -281,16 +285,21 @@ function scheduleAsyncAncestorCheck(
 	if (ancestryCache.has(key)) return Promise.resolve();
 	const existing = pendingAncestryChecks.get(key);
 	if (existing) return existing;
+	const retryAt = ancestryRetryAt.get(key);
+	if (retryAt !== undefined && Date.now() < retryAt) return Promise.resolve();
 	const repoRoot = repoRoots?.[repo] ?? REPO_ROOT_BY_SLUG[repo];
 	if (!repoRoot) return Promise.resolve();
 	const promise = new Promise<void>((resolve) => {
 		execFile("git", ["-C", repoRoot, "merge-base", "--is-ancestor", landed, live], { timeout: 3_000 }, (err) => {
 			pendingAncestryChecks.delete(key);
 			// git merge-base --is-ancestor exits 0 when true, 1 when false, >1 on error/missing commit
+			ancestryRetryAt.delete(key);
 			if (!err) {
 				ancestryCache.set(key, true);
 			} else if (typeof (err as { code?: unknown }).code === "number" && (err as { code?: number }).code === 1) {
 				ancestryCache.set(key, false);
+			} else {
+				ancestryRetryAt.set(key, Date.now() + ANCESTRY_RETRY_MS);
 			}
 			resolve();
 		});

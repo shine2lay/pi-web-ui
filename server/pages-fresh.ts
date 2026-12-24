@@ -2,7 +2,9 @@
  * pages-fresh (Ops #245, H-PAGES-FRESH-1 in docs/pages-fresh.md): the Roles page's data kept ready in the
  * background, so opening it is answered at once from what the server already has.
  *
- * One refresher, every PAGES_FRESH_MS while the server runs, whether or not the page is open. Its round
+ * One refresher, every PAGES_FRESH_MS while a window is connected (`wanted`; Ops #1842: with nobody there it was a
+ * whole core around the clock for a page nobody looked at). A window that opens after a quiet time gets the older copy
+ * with its time, and a fresh look at once (RolesWatch.watch). Its round
  * (given by index.ts) makes the Roles overview (RolesWatch.refresh: kept as the copy a new Roles watch is
  * answered with, with its time), sent only where it changed. A round still running when the next one is due
  * isn't doubled: that tick is skipped. The first round waits one interval after the start, so it never adds
@@ -41,6 +43,8 @@ export interface PagesFreshStats {
 export interface PagesRefresherOptions {
 	everyMs?: number;
 	reportMs?: number;
+	/** Is there anyone to keep the copy ready for? No: the timer's tick does nothing (default: always). */
+	wanted?: () => boolean;
 	log?: (line: string) => void;
 	/** This server's clock (tests). */
 	now?: () => number;
@@ -78,7 +82,9 @@ export class PagesRefresher {
 	start(): void {
 		if (this.timer) return;
 		this.stats = this.fresh();
-		this.timer = setInterval(() => void this.tick(), this.everyMs);
+		this.timer = setInterval(() => {
+			if (this.opts.wanted?.() ?? true) void this.tick();
+		}, this.everyMs);
 		this.timer.unref?.();
 	}
 

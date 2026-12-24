@@ -36,6 +36,8 @@ export const QUEUE_ENTRIES_IDLE_MS = 30 * 60_000;
 const PRINT = 4096;
 /** Bytes read at a time (an await between reads, so a first read of a big file lets other work in). */
 const CHUNK = 1024 * 1024;
+/** The least a read's buffer holds, so a file growing during the read isn't read a few bytes at a time. */
+const MIN_CHUNK = 16 * 1024;
 let chunkBytes = CHUNK;
 
 /** Tests: read `n` bytes at a time, so lines and characters cross reads. */
@@ -69,8 +71,9 @@ const kept = new Map<string, Kept>();
 const busy = new Map<string, Promise<unknown>>();
 let sweepTimer: ReturnType<typeof setTimeout> | undefined;
 
-/** Counts since start: bytes read past the kept point, and reads that started over from byte 0 (tests, measures). */
-export const queueEntriesReadStats = { bytes: 0, starts: 0 };
+/** Counts since start: bytes read past the kept point, reads that started over from byte 0, and bytes of read buffers
+ *  made (tests, measures). */
+export const queueEntriesReadStats = { bytes: 0, starts: 0, buffers: 0 };
 
 const sha1 = (b: Uint8Array): string => createHash("sha1").update(b).digest("hex");
 const NONE = Buffer.alloc(0);
@@ -286,9 +289,15 @@ async function update(key: string, withHeader: boolean, now: number): Promise<Ta
 		let tail = win?.tail ?? NONE; // the PRINT bytes before k.at
 		let rest: Buffer[] = []; // bytes after the last "\n" read so far
 		let pos = k.at;
-		const buf = Buffer.allocUnsafe(chunkBytes);
 		try {
-			for (;;) {
+			// Ops #1842: nothing new, no buffer. A full 1 MB buffer for every look at an unchanged file was 60 MB/s
+			// of external memory, and V8 answers that with full collections of the whole heap.
+			const fresh = !regular || st.size > pos;
+			const buf = fresh
+				? Buffer.allocUnsafe(regular ? Math.min(chunkBytes, Math.max(MIN_CHUNK, st.size - pos)) : chunkBytes)
+				: NONE;
+			queueEntriesReadStats.buffers += buf.length;
+			while (fresh) {
 				const { bytesRead } = await fh.read(buf, 0, buf.length, pos);
 				if (!bytesRead) break;
 				pos += bytesRead;

@@ -47,6 +47,7 @@ vi.mock("../../server/lead-compaction-runtime.js", async () => {
 vi.mock("../../server/lead-compaction-homes.js", () => ({
 	enumerateCanonicalHomes: () => [{ sessionId: "synthetic" }],
 	resolveCanonicalLeadHome: () => ({ source: f.source }),
+	leadHomeRevision: () => undefined,
 }));
 vi.mock("../../server/lead-compaction-cold.js", () => ({
 	coldNativeApply: () => () => Promise.reject(new Error("synthetic-no-cold-apply")),

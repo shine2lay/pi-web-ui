@@ -120,6 +120,13 @@ export class InboxHomeHost {
 	}
 	async refresh(): Promise<void> {
 		const files = [...new Set(readHomeMessages(this.ports.roleMessagesFile).map((r) => r.from.file))];
+		// Many senders share a few queue chats: each queue is read and folded once per refresh (Ops #1842).
+		const queues = new Map<string, Promise<ReturnType<typeof taskQueueAll>>>();
+		const queueOf = (file: string) => {
+			let queue = queues.get(file);
+			if (!queue) queues.set(file, (queue = queueEntriesOf(file, true).then((entries) => taskQueueAll(entries))));
+			return queue;
+		};
 		await Promise.all(
 			files.map(async (file) => {
 				try {
@@ -133,7 +140,7 @@ export class InboxHomeHost {
 						return;
 					}
 					if (!own.queueChat) throw new Error("Unqualified sender queue");
-					this.metadata.set(file, { own, queue: taskQueueAll(await queueEntriesOf(own.queueChat, true)) });
+					this.metadata.set(file, { own, queue: await queueOf(own.queueChat) });
 				} catch {
 					this.metadata.set(file, new Error("E_RPI_UNKNOWN"));
 				}
@@ -155,6 +162,8 @@ export class InboxHomeHost {
 	}
 	async orderWaiting(records: readonly RoleMessageRecord[]): Promise<readonly RoleMessageRecord[]> {
 		if (this.mode === "temporary_native_baseline") {
+			// Nothing to put in order, so nothing to read (Ops #1842): this runs on every tick of the role messages.
+			if (records.length < 2) return records;
 			try {
 				await this.refresh();
 				const source = readHomeMessages(this.ports.roleMessagesFile);

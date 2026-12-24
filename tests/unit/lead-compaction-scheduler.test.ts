@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import type { LeadChecks, Status } from "../../server/lead-compaction-contract.js";
 import { attachLeadLifecycle } from "../../server/lead-compaction-lifecycle.js";
-import { createLeadScheduler } from "../../server/lead-compaction-scheduler.js";
+import { createLeadScheduler, LEAD_IDLE_RECHECK_MS } from "../../server/lead-compaction-scheduler.js";
 import { projectLeadStatus } from "../../server/lead-compaction-status.js";
 
 const home = { role: "ops", sessionId: "home" };
@@ -177,6 +177,72 @@ describe("lead scheduler capability integration", () => {
 			throw new Error("viewer down");
 		});
 		expect((await f.scheduler.scan("idle"))[0].state).toBe("applied");
+	});
+	it("idle scans leave a settled home alone until its chat file changes or the recheck is due (Ops #1842)", async () => {
+		let revision: string | undefined = "a";
+		let clock = 0;
+		const requestCheck = vi.fn(async (): Promise<Status> => ({
+			state: "ready",
+			sessionId: "home",
+			nextRetryReason: "below_threshold",
+		}));
+		const scheduler = createLeadScheduler({
+			discovery: { enumerateCanonicalHomes: () => [home] },
+			checks: { requestCheck },
+			publish: () => {},
+			revision: () => revision,
+			clock: () => clock,
+		});
+		await scheduler.scan("startup");
+		expect((await scheduler.scan("idle"))[0]).toMatchObject({ state: "ready", nextRetryReason: "below_threshold" });
+		await scheduler.scan("idle");
+		expect(requestCheck).toHaveBeenCalledTimes(1);
+		revision = "b"; // the chat got something
+		await Promise.all([scheduler.scan("idle"), scheduler.scan("idle")]); // two at once: one check
+		await scheduler.scan("idle");
+		expect(requestCheck).toHaveBeenCalledTimes(2);
+		clock += LEAD_IDLE_RECHECK_MS;
+		await scheduler.scan("idle");
+		expect(requestCheck).toHaveBeenCalledTimes(3);
+		// Every other trigger always checks.
+		await scheduler.scan("startup");
+		await scheduler.requestCheck({ sessionId: "home", trigger: "settled" });
+		await scheduler.requestCheck({ sessionId: "home", trigger: "home-open" });
+		expect(requestCheck).toHaveBeenCalledTimes(6);
+		revision = undefined; // it can't be told: check as before
+		await scheduler.scan("idle");
+		await scheduler.scan("idle");
+		expect(requestCheck).toHaveBeenCalledTimes(8);
+	});
+	it.each(["waiting_busy", "partial", "blocked"] as const)("retries a %s home on every idle scan", async (state) => {
+		const requestCheck = vi.fn(async (): Promise<Status> => ({ state, sessionId: "home", nextRetryReason: "x" }));
+		const scheduler = createLeadScheduler({
+			discovery: { enumerateCanonicalHomes: () => [home] },
+			checks: { requestCheck },
+			publish: () => {},
+			revision: () => "same",
+		});
+		await scheduler.scan("idle");
+		await scheduler.scan("idle");
+		expect(requestCheck).toHaveBeenCalledTimes(2);
+	});
+	it("a change during a check is looked at by the next idle scan", async () => {
+		let revision = "a";
+		const requestCheck = vi.fn(async (): Promise<Status> => {
+			revision = "b";
+			return { state: "ready", sessionId: "home" };
+		});
+		const scheduler = createLeadScheduler({
+			discovery: { enumerateCanonicalHomes: () => [home] },
+			checks: { requestCheck },
+			publish: () => {},
+			revision: () => revision,
+		});
+		await scheduler.scan("startup");
+		await scheduler.scan("idle");
+		expect(requestCheck).toHaveBeenCalledTimes(2);
+		await scheduler.scan("idle");
+		expect(requestCheck).toHaveBeenCalledTimes(2);
 	});
 	it("removes diagnostic snapshots when canonical home identity changes", async () => {
 		const f = fixture();

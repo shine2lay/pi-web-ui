@@ -1,3 +1,4 @@
+import { statSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import { identityRegistry } from "./identities.js";
 import { sessionIdFromTranscriptPath } from "./composer-drafts.js";
@@ -28,4 +29,11 @@ export function resolveCanonicalLeadHome(
 	const binding = prior?.key === key ? prior : { key, epoch: (prior?.epoch ?? 0) + 1 };
 	bindings.set(sessionId, binding);
 	return rows.length === 1 ? { role: rows[0]!.role, source: rows[0]!.source, bindingEpoch: binding.epoch } : undefined;
+}
+/** What a home's chat file is now, from its metadata only: another value once anything is written to it, the file is
+ *  replaced or the role gets another home. Undefined when there is no such file (or not one home). */
+export function leadHomeRevision(sessionId: string): string | undefined {
+	const home = resolveCanonicalLeadHome(sessionId);
+	const st = home && statSync(home.source, { bigint: true, throwIfNoEntry: false });
+	return st ? [home.bindingEpoch, st.dev, st.ino, st.size, st.mtimeNs].join(":") : undefined;
 }

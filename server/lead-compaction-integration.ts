@@ -15,7 +15,7 @@ import {
 	readNativeLeadObservation,
 	nativeLeadAdmission,
 } from "./lead-compaction-runtime.js";
-import { enumerateCanonicalHomes, resolveCanonicalLeadHome } from "./lead-compaction-homes.js";
+import { enumerateCanonicalHomes, leadHomeRevision, resolveCanonicalLeadHome } from "./lead-compaction-homes.js";
 import { createLeadChecks } from "./lead-compaction-checks.js";
 import { createSparseHostPorts, type SparseLibrary } from "./lead-compaction-sparse.js";
 import { createLeadScheduler, type LeadScheduler } from "./lead-compaction-scheduler.js";
@@ -107,7 +107,12 @@ export function startLeadCompaction(): Promise<void> {
 			});
 			checks = createLeadChecks(host, executor!);
 			inspect = nativeRecoveryInspection(native);
-			scheduler = createLeadScheduler({ discovery: { enumerateCanonicalHomes }, checks, publish: () => {} });
+			scheduler = createLeadScheduler({
+				discovery: { enumerateCanonicalHomes },
+				checks,
+				publish: () => {},
+				revision: leadHomeRevision,
+			});
 			detach = attachLeadLifecycle(scheduler, leadLifecycleHooks);
 		} catch {
 			errorCode = "E_LEAD_STARTUP";

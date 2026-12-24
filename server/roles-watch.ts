@@ -21,6 +21,10 @@ export interface RolesWatchOptions {
 	log?: (line: string) => void;
 }
 
+/** A kept copy older than this (no window watched for a while, Ops #1842) isn't what a new watch waits on: it is shown
+ *  with its time, the top bar's count waits for a new one, and the look starts at once. */
+export const ROLES_COPY_YOUNG_MS = 60_000;
+
 /** owner-requester (Ops #1051): what one window's viewer `V` is shown of an overview (the page and its count). */
 export type RolesView<V> = (overview: UiRolesOverview, viewer: V) => UiRolesOverview;
 
@@ -79,12 +83,13 @@ export class RolesWatch<K, V = undefined> {
 		};
 		this.watchers.set(key, watcher);
 		const last = this.last;
+		const young = !!last && Date.now() - last.checkedAt < ROLES_COPY_YOUNG_MS;
 		if (last) {
 			if (full) this.sendOverview(watcher, last.overview, last.checkedAt);
-			else this.sendCount(watcher, last.overview, true);
+			else if (young) this.sendCount(watcher, last.overview, true);
 			if (full) watcher.firstAt = last.checkedAt;
 		}
-		this.schedule(last ? this.o.debounceMs : 0);
+		this.schedule(young ? this.o.debounceMs : 0);
 	}
 
 	/** The count of asks `w`'s viewer is shown of `overview`. */
@@ -212,7 +217,10 @@ export class RolesWatch<K, V = undefined> {
 			const beat = now - prev.heard >= this.o.heartbeatMs;
 			if (beat) prev.heard = now;
 			for (const w of this.watchers.values()) {
-				if (!w.full) continue;
+				if (!w.full) {
+					if (w.asks === null) this.sendCount(w, prev.overview); // it waited for this look
+					continue;
+				}
 				const confirms = !w.confirmed && w.firstAt !== null && now > w.firstAt;
 				if (!beat && !confirms) continue;
 				w.send({ type: "roles", asks: w.asks ?? this.asksFor(w, prev.overview), checkedAt: now });

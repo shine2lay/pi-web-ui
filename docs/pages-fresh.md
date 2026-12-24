@@ -2,6 +2,8 @@
 
 > Ops #1013 (2026-11-18): the Initiatives page is gone; the refresher now keeps only the Roles overview fresh. The Initiatives parts below are history.
 
+> Ops #1842 (2026-12-23): the refresher works only while a window is connected (every top bar counts). It had run around the clock: with nobody there a round took 7.8 s on average (12.4 s at most) and up to 1.6 cores, against 0.1 s when it was built; most of it was a search of every queue task for every home line (now looked up by chat). A window that opens after a quiet time gets the old copy with its time, and a look starts at once instead of after the debounce; its data counts as current when that look arrives, as always, and a top bar's count waits for it. The "whether or not a page is open" below is history.
+
 Ops queue task #245 (accountable lead: Ops; project initiatives-page). The owner, 2026-10-19 18:55: "can you make it so that roles and initiative are updated periodcally so we are not fetching for long everytime we load". It also covers the part of the earlier ask (2026-10-18, m58098, "i hate that it says reconnecting for along time when i change tabs") that #244 (docs/pages-live.md) left for the Initiatives page.
 
 Server copy only. The owner didn't pick between a server copy and an extra copy in the browser (he answered "i see asks unconfirmed all the time" instead, which is #268); Ops chose the server copy: a browser copy would show older, unconfirmed data on every open, and it would store page data on his devices. It can be added later if he asks.
@@ -42,20 +44,20 @@ A refresh every 15 s that blocks the main thread would add stalls of its own. So
 
 Sealed build timing: the server's own code, run in a sealed server on a temporary copy of the role data and the work registry (in /dev/shm; copied content deleted after), 10 builds of each with 2 s between them; the longest blocking slice is the longest event-loop gap during a build (`~/kept-from-tmp/2026-10-19/pages-fresh/timing-*.mjs`). The final report recomputes these percentiles from the raw records using nearest rank (`ceil(p * n)`); this corrects the earlier table's upper-middle/maximum values without another test run.
 
-| Build (code 0ce9bd8b, quiet machine) | Wall p50 / p90 | Longest slice p50 / p90 / max | Size |
-|---|---|---|---|
-| Roles overview (`readRolesOverview`) | 92 / 117 ms | 16 / 20 / 23 ms | 490 KB |
-| Work page (`readWorkPage`, with its own overview) | 100 / 121 ms | 17 / 23 / 25 ms | 373 KB |
-| Initiatives decisions page (`initiativesPage`) | 112 / 127 ms | 113 / 128 / 144 ms (one slice) | 205 KB |
+| Build (code 0ce9bd8b, quiet machine)              | Wall p50 / p90 | Longest slice p50 / p90 / max  | Size   |
+| ------------------------------------------------- | -------------- | ------------------------------ | ------ |
+| Roles overview (`readRolesOverview`)              | 92 / 117 ms    | 16 / 20 / 23 ms                | 490 KB |
+| Work page (`readWorkPage`, with its own overview) | 100 / 121 ms   | 17 / 23 / 25 ms                | 373 KB |
+| Initiatives decisions page (`initiativesPage`)    | 112 / 127 ms   | 113 / 128 / 144 ms (one slice) | 205 KB |
 
 The server's own first overview after a start (cold) took 8.9 s, with a 544 ms slice. A second run on the code then live (bb432079, after #268) while the machine was loaded (load average 25-32 on 20 cores, other tasks' gates and temper's tests) was 6-10 times slower across the board, the decisions page too, whose code hadn't changed: the machine, not the code.
 
 Live, look-only, 10 opens per page with the fixed pseudo id, from navigation start to first data on the socket (Roles: its first overview; Initiatives: both its work page and its decisions page):
 
-| Look | Roles first data p50 / p90 / max | Initiatives first data p50 / p90 / max | Initiatives watch to data p50 / p90 |
-|---|---|---|---|
-| 20:15-20:19 (a deploy build running) | 2363 / 3834 / 5950 ms | 1038 / 5343 / 13049 ms | 549 / 2457 ms |
-| 20:33-20:36 (quieter) | 348 / 485 / 613 ms | 610 / 1366 / 2403 ms | 348 / 416 ms |
+| Look                                 | Roles first data p50 / p90 / max | Initiatives first data p50 / p90 / max | Initiatives watch to data p50 / p90 |
+| ------------------------------------ | -------------------------------- | -------------------------------------- | ----------------------------------- |
+| 20:15-20:19 (a deploy build running) | 2363 / 3834 / 5950 ms            | 1038 / 5343 / 13049 ms                 | 549 / 2457 ms                       |
+| 20:33-20:36 (quieter)                | 348 / 485 / 613 ms               | 610 / 1366 / 2403 ms                   | 348 / 416 ms                        |
 
 Roles' first overview was always the kept copy (#244), 4-10 s old, so on a quiet server Roles already meets 1 s; its slow opens were page load and the socket opening while the machine was busy. Initiatives waits 350-500 ms for its work page to be built even on a quiet server.
 
@@ -103,10 +105,10 @@ Client (`web/src/work-page-state.ts`, `web/src/use-chat.ts`): the Initiatives pa
 
 Look-only, Oct 19 23:44-23:47, fixed pseudo id `carry-on:ops-live-look-pages-fresh`. Measured from navigation start, exactly as before; Initiatives needs both its work page and decisions page. No missing answers or page errors.
 
-| Page | Before, quieter look p50 / p90 / max | After p50 / p90 / max | 1 s p90 bar |
-|---|---|---|---|
-| Roles | 348 / 485 / 613 ms | 618 / 862 / 1785 ms | Met |
-| Initiatives | 610 / 1366 / 2403 ms | 645 / 678 / 752 ms | Met |
+| Page        | Before, quieter look p50 / p90 / max | After p50 / p90 / max | 1 s p90 bar |
+| ----------- | ------------------------------------ | --------------------- | ----------- |
+| Roles       | 348 / 485 / 613 ms                   | 618 / 862 / 1785 ms   | Met         |
+| Initiatives | 610 / 1366 / 2403 ms                 | 645 / 678 / 752 ms    | Met         |
 
 The loaded before-look is retained above, not substituted for the quieter baseline. Machine load during the after-look was about 1-2. Roles' p90 is higher than the quiet baseline; an intervening chat-slots change also creates a fresh blank session on each window hello, before page watches can be answered. The work page now arrives from the kept copy. This meets the absolute opening bar, not a causal speed-up claim for Roles.
 
@@ -114,12 +116,12 @@ The loaded before-look is retained above, not substituted for the quieter baseli
 
 After timing, Oct 19 23:49-23:51, installed code `d7b5fbfd`, sealed temporary data copy, 10 builds each; nearest-rank percentiles:
 
-| Build | Wall p50 / p90 / max | Longest slice p50 / p90 / max |
-|---|---|---|
-| Roles overview | 97 / 149 / 247 ms | 17 / 24 / 41 ms |
-| Work page with its own overview | 111 / 144 / 169 ms | 18 / 28 / 29 ms |
-| Refresher round: one overview, reused for the work page | 88 / 129 / 137 ms | 15 / 22 / 23 ms |
-| Decisions page, still off the timer | 151 / 187 / 212 ms | 152 / 189 / 213 ms |
+| Build                                                   | Wall p50 / p90 / max | Longest slice p50 / p90 / max |
+| ------------------------------------------------------- | -------------------- | ----------------------------- |
+| Roles overview                                          | 97 / 149 / 247 ms    | 17 / 24 / 41 ms               |
+| Work page with its own overview                         | 111 / 144 / 169 ms   | 18 / 28 / 29 ms               |
+| Refresher round: one overview, reused for the work page | 88 / 129 / 137 ms    | 15 / 22 / 23 ms               |
+| Decisions page, still off the timer                     | 151 / 187 / 212 ms   | 152 / 189 / 213 ms            |
 
 The timer's round remains below the 50 ms slice rule. Its CPU was 104.8 ms mean, 95 ms p50, 133 ms p90, 139 ms maximum per round. At one round per 15 s that is **0.70% of one core mean**, 0.89% at the p90 cost, and 0.93% at the maximum measured cost, below 2% in this sealed measurement.
 
@@ -129,10 +131,10 @@ The live 10-minute cost records are process-wide CPU accumulated while a round i
 
 `conn-events*.jsonl`, kind `stall`, `ms >= 1000`, assigned by its start (`from`), half-open windows. Times below are PDT.
 
-| Window | Stalls | Per hour | Duration p50 / p90 / max |
-|---|---|---|---|
-| Oct 19 20:03:17-22:03:17, before | 173 | 86.5 | 1596 / 3116 / 6140 ms |
-| Oct 19 22:03:17-Oct 20 00:03:17, after | 74 | 37.0 | 1482 / 2869 / 3230 ms |
+| Window                                 | Stalls | Per hour | Duration p50 / p90 / max |
+| -------------------------------------- | ------ | -------- | ------------------------ |
+| Oct 19 20:03:17-22:03:17, before       | 173    | 86.5     | 1596 / 3116 / 6140 ms    |
+| Oct 19 22:03:17-Oct 20 00:03:17, after | 74     | 37.0     | 1482 / 2869 / 3230 ms    |
 
 The after rate is below the allowed 95.15/h (before plus 10%): **met**. This is not a controlled attribution to the refresher. Mean machine load fell from 18.4 to 10.9; server CPU fell from about 60% to 39% of one core. Both windows contain other installs, and the first install also brought #271. The observation rules out the specified regression in these windows; it does not show that this change caused the reduction.
 
@@ -140,10 +142,10 @@ The after rate is below the allowed 95.15/h (before plus 10%): **met**. This is 
 
 Oct 19 22:03:17-Oct 20 22:03:17 PDT, checked after the deadline. Same definition fixed for #244: a `banner` episode ending visible with numeric `shownMs` and `durMs`, view `roles` or `initiatives`, with `shownMs - durMs <= 5000` (tab became visible near the episode's start). Episodes while already looking are not tab returns. Nearest-rank p50/p90 are shown, even for the small samples, without treating them as reliable percentiles.
 
-| Page | Qualifying returns | shownMs p50 / p90 / max | Finding |
-|---|---|---|---|
-| Roles | 1 | 1.47 / 1.47 / 1.47 s | Not enough data (fewer than 5) |
-| Initiatives | 1 | 1.69 / 1.69 / 1.69 s | Not enough data (fewer than 5) |
+| Page        | Qualifying returns | shownMs p50 / p90 / max | Finding                        |
+| ----------- | ------------------ | ----------------------- | ------------------------------ |
+| Roles       | 1                  | 1.47 / 1.47 / 1.47 s    | Not enough data (fewer than 5) |
+| Initiatives | 1                  | 1.69 / 1.69 / 1.69 s    | Not enough data (fewer than 5) |
 
 The Roles episode ended Oct 20 12:04:26 (duration 0.09 s); Initiatives ended 08:45:08 (duration 0.30 s). Both were `doubt`, answered late on the existing socket. The trace was current throughout; few qualifying episodes do not mean the owner never opened either page, and do not establish a real-use improvement. No extra observation or code change is inferred from these two samples.
 

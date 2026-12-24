@@ -26,6 +26,7 @@ vi.mock("../../server/lead-compaction-runtime.js", () => ({
 vi.mock("../../server/lead-compaction-homes.js", () => ({
 	enumerateCanonicalHomes: () => [{ sessionId: "synthetic" }],
 	resolveCanonicalLeadHome: () => ({ source: "/synthetic/home" }),
+	leadHomeRevision: () => undefined,
 }));
 vi.mock("../../server/lead-compaction-checks.js", () => ({
 	createLeadChecks: () => ({ recoverPending: f.recoverPending }),

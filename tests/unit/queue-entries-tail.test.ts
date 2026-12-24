@@ -346,6 +346,18 @@ describe.runIf(REAL.length > 0)("queue-entries-tail on real transcripts (copies)
 		HANG_GUARD_MS,
 	); // Ops #639: a hang guard, not 120 s of a busy machine
 
+	it("makes no read buffer for an unchanged file, and a small one for a small addition (Ops #1842)", async () => {
+		const f = join(dir, "still.jsonl");
+		writeFileSync(f, `${JSON.stringify({ type: "session", id: "s" })}\n`);
+		await readQueueEntries(f, true);
+		const buffers = queueEntriesReadStats.buffers;
+		for (let i = 0; i < 5; i++) expect(await readQueueEntries(f, true)).toEqual([{ type: "session", id: "s" }]);
+		expect(queueEntriesReadStats.buffers).toBe(buffers);
+		appendFileSync(f, `${JSON.stringify({ type: "custom", customType: "queue", data: { a: 1 } })}\n`);
+		expect(await readQueueEntries(f, true)).toEqual(fullParse(f, true));
+		expect(queueEntriesReadStats.buffers - buffers).toBeLessThanOrEqual(16 * 1024);
+	});
+
 	it(
 		"callers never change the entries it keeps (deep-frozen, every reader gives the same answer)",
 		async () => {

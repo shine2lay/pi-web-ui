@@ -14,13 +14,39 @@ export interface LeadSchedulerOptions {
 	/** Existing diagnostics transport; this projection is not a second durable journal. */
 	publish: LeadProgress;
 	now?: () => string;
+	/** What a home's chat file is now (its identity, size and time), or undefined when it can't be told. */
+	revision?: (sessionId: string) => string | undefined;
+	/** This process's clock (tests). */
+	clock?: () => number;
 }
+
+/** An idle scan looks again at a home whose chat file hasn't changed only after this long. */
+export const LEAD_IDLE_RECHECK_MS = 30 * 60_000;
+/** Answers that hold while the chat file stays the same: nothing is waiting to be tried again. */
+const SETTLED: ReadonlySet<Status["state"]> = new Set(["ready", "applied", "protected_floor"]);
 
 /** Inactive until explicitly called by integration. No SDK access, threshold math, or model calls. */
 export function createLeadScheduler(options: LeadSchedulerOptions) {
 	const active = new Map<string, Promise<Status>>();
 	const snapshots = new Map<string, Status>();
 	const now = options.now ?? (() => new Date().toISOString());
+	const clock = options.clock ?? Date.now;
+	/** The chat file each home's last settled answer was about, and when it was given. */
+	const settled = new Map<string, { revision: string; at: number }>();
+	function revisionOf(sessionId: string): string | undefined {
+		try {
+			return options.revision?.(sessionId);
+		} catch {
+			return undefined;
+		}
+	}
+	/** Ops #1842: a check reads the whole chat and the whole plan journal (seconds of CPU per home), so an idle scan
+	 *  every minute over unchanged homes kept one core busy for good. */
+	function unchanged(sessionId: string): boolean {
+		const last = settled.get(sessionId);
+		if (!last || active.has(sessionId) || clock() - last.at >= LEAD_IDLE_RECHECK_MS) return false;
+		return revisionOf(sessionId) === last.revision;
+	}
 
 	function homes(): readonly CanonicalHome[] {
 		const result = options.discovery.enumerateCanonicalHomes();
@@ -64,10 +90,15 @@ export function createLeadScheduler(options: LeadSchedulerOptions) {
 		// Defer the capability call until after registration, including synchronous throws.
 		const run = Promise.resolve().then(async () => {
 			publish({ state: "checking", sessionId: home.sessionId, at: now() }, home, request.trigger);
+			// Taken before the check: a change during it makes the next idle scan look again.
+			const revision = revisionOf(home.sessionId);
+			settled.delete(home.sessionId);
 			try {
 				// H/E own busy admission, applied-plan reconciliation BEFORE threshold, and fresh accounting.
 				const result = await options.checks.requestCheck(request);
-				return publish(result, home, request.trigger, true);
+				const status = publish(result, home, request.trigger, true);
+				if (revision !== undefined && SETTLED.has(status.state)) settled.set(home.sessionId, { revision, at: clock() });
+				return status;
 			} catch {
 				return publish(
 					{
@@ -89,7 +120,12 @@ export function createLeadScheduler(options: LeadSchedulerOptions) {
 	}
 	function scan(trigger: "startup" | "idle"): Promise<Status[]> {
 		// Launch all homes before awaiting any one: busy/blocked/archive work is per home.
-		return Promise.all(homes().map((home) => requestCheck({ sessionId: home.sessionId, trigger })));
+		return Promise.all(
+			homes().map((home) => {
+				const last = trigger === "idle" && unchanged(home.sessionId) ? snapshots.get(home.sessionId) : undefined;
+				return last ?? requestCheck({ sessionId: home.sessionId, trigger });
+			}),
+		);
 	}
 	return {
 		requestCheck,
@@ -104,6 +140,7 @@ export function createLeadScheduler(options: LeadSchedulerOptions) {
 		status(): readonly Status[] {
 			const ids = new Set(homes().map((home) => home.sessionId));
 			for (const id of snapshots.keys()) if (!ids.has(id)) snapshots.delete(id);
+			for (const id of settled.keys()) if (!ids.has(id)) settled.delete(id);
 			return [...snapshots.values()];
 		},
 	};
