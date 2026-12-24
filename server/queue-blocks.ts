@@ -494,7 +494,9 @@ export class QueueBlocks {
 					);
 				});
 				for (const o of t.outside ?? []) sig.push(refSig(o));
-				if (over.length && !taskQueueHeld(t, q))
+				// A stopped queue starts nothing, so "/queue blocks" there can't record the after as over and the
+				// same nudge came back every RENUDGE_MS for ever (Ops #1922): only a running queue is nudged.
+				if (over.length && q.running && !taskQueueHeld(t, q))
 					due ??= `#${t.id}:after:${over.map((o) => `${o.file}#${o.id}`).join(",")}`;
 			}
 			// queue-why: tasks in other queues that ready tasks here come after, paused by the owner or needing the
@@ -515,7 +517,7 @@ export class QueueBlocks {
 			const fresh = [...heldNow].filter((k) => !seen?.has(k)).sort();
 			// Only what still stands is kept: a lifted pause or an answered question is forgotten.
 			const keep = new Set([...(seen ?? [])].filter((k) => heldNow.has(k)));
-			if (fresh.length) due = `${due ? `${due}; ` : ""}held:${fresh.join(",")}`;
+			if (fresh.length && q.running) due = `${due ? `${due}; ` : ""}held:${fresh.join(",")}`;
 			if (due) {
 				const key = `${file}\u0001${due}`;
 				const was = this.nudged.get(key);

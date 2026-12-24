@@ -281,6 +281,22 @@ describe("QueueBlocks: the background check", () => {
 		expect(w.watchSaved).toEqual([]);
 	});
 
+	it("a stopped queue isn't nudged about an outside after that is over (Ops #1922); it is once it runs", async () => {
+		const { w, blocks } = world();
+		const C = "/s/c.jsonl";
+		w.ops(C, { op: "add", id: 1, plan: plan("After temper"), outside: [onB(2)] });
+		blocks.watchQueue(C);
+		w.ops(B, { op: "start", id: 2 }, { op: "done", id: 2, summary: "Docs written" });
+		for (let i = 0; i < 3; i++) {
+			await blocks.tick();
+			w.now += RENUDGE_MS + 1;
+		}
+		expect(w.commands).toEqual([]);
+		w.ops(C, { op: "run" });
+		await blocks.tick();
+		expect(w.commands).toEqual([[C, "/queue blocks"]]);
+	});
+
 	it("tells the panels when a blocker's state changes", async () => {
 		const { w, blocks } = world();
 		w.ops(A, { op: "block", id: 1, on: [onB(1)], start: w.now, tries: 0 });
