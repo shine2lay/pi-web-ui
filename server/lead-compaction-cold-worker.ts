@@ -64,16 +64,20 @@ async function apply() {
 		const reader = await moduleAt("fold-binding.ts");
 		const snapshot = reader.readDurableFoldBinding(workerData.source, workerData.sessionId, config.sessionsRoot);
 		if (snapshot.entries[0]?.version !== 3) throw new Error("unsupported-native-version");
-		const [{ SessionManager }, recovery, plans] = await Promise.all([
+		const [{ SessionManager }, recovery, plans, chain] = await Promise.all([
 			import(pathToFileURL(config.sdkModule).href),
 			moduleAt("lead-sparse-recovery.ts"),
 			moduleAt("lead-handoff-plan.ts"),
+			moduleAt("lead-sparse-chain.ts"),
 		]);
 		const manager = SessionManager.open(workerData.source);
-		return {
-			validated: true,
-			pending: recovery.sparseRecoveryObligations(manager.getBranch(), plans.readLeadHandoffRecords(config.planPath)),
-		};
+		const branch = manager.getBranch();
+		// The journal (hundreds of MB) is only looked up for this branch's own sparse markers. A branch with none
+		// has no obligations whatever the journal says, so it is not read (Ops #1922); any marker keeps the full read.
+		const records = branch.some((entry: unknown) => chain.isSparseMarker(entry))
+			? plans.readLeadHandoffRecords(config.planPath)
+			: [];
+		return { validated: true, pending: recovery.sparseRecoveryObligations(branch, records) };
 	}
 	const [{ SessionManager }, plans, handoff, source, binding, owner] = await Promise.all([
 		import(pathToFileURL(config.sdkModule).href),
